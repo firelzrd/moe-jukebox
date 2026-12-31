@@ -1024,7 +1024,7 @@ index 1638cd8db..7e818bf74 100644
  target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
  
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index 70dc34981..2777cef7d 100644
+index 70dc34981..96fe74285 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
 @@ -11,10 +11,13 @@
@@ -1049,13 +1049,16 @@ index 70dc34981..2777cef7d 100644
              bool    ok         = false; // the device looks up and fills the cache within the graph
              bool    host_newer = true;  // the host changed the cache since the last upload
              bool    dev_newer  = false; // the graphs since the last download may have changed the cache on the device
-@@ -1238,31 +1242,66 @@ struct llama_moe_cache::impl {
+@@ -1238,31 +1242,69 @@ struct llama_moe_cache::impl {
  
      size_t host_size = 0; // host RAM tier between the device cache and the model files
  
 +    // LLAMA_MOE_CACHE_BALANCE=1: instead of a fixed share, each lookup within the graph splits its misses so that the copies and the CPU
 +    // end together, from the times measured so far. LLAMA_MOE_CACHE_BACKGROUND=G: while the bus is idle, the device also copies a miss
 +    // that the CPU computes, if its CRF is at least G times the CRF of the expert that it replaces
++    // whether the CPU takes part at all is decided by the time of the tokens (see jukebox::Chooser), with LLAMA_MOE_CACHE_BALANCE=2 it always does
++    bool choose = false;
++    jukebox::Chooser chooser;
 +
 +    using fill_time = jukebox::CopyTime;
 +
@@ -1124,19 +1127,20 @@ index 70dc34981..2777cef7d 100644
          ggml_backend_ptr  backend;
          ggml_threadpool_t threadpool   = nullptr;
          int32_t           n_threads    = 0; // of the CPU backend
-@@ -1526,6 +1565,11 @@ struct llama_moe_cache::impl {
+@@ -1526,6 +1568,12 @@ struct llama_moe_cache::impl {
          // small ubatches look up and fill the cache within the graph (see build_lookup), but not with Hadamard-folded experts,
          // and the trace needs the selected experts on the host
          // LLAMA_MOE_CACHE_IN_GRAPH=0 keeps the lookup of the host for all ubatches
 +        const char * env_balance = getenv("LLAMA_MOE_CACHE_BALANCE");
 +        balance = env_balance != nullptr && atoi(env_balance) != 0;
++        choose  = env_balance != nullptr && atoi(env_balance) == 1;
 +        const char * env_background = getenv("LLAMA_MOE_CACHE_BACKGROUND");
 +        background = balance && env_background != nullptr ? std::max(0.0f, (float) atof(env_background)) : 0.0f;
 +
          const char * env_in_graph = getenv("LLAMA_MOE_CACHE_IN_GRAPH");
          bool in_graph = trace == nullptr && model.hdmd.rot.empty() && (env_in_graph == nullptr || atoi(env_in_graph) != 0);
  
-@@ -1938,6 +1982,21 @@ struct llama_moe_cache::impl {
+@@ -1938,6 +1986,21 @@ struct llama_moe_cache::impl {
          for (group & g : groups) {
              download(g);
          }
@@ -1158,7 +1162,7 @@ index 70dc34981..2777cef7d 100644
          hp.backend.reset();
          if (hp.threadpool != nullptr) {
              hp.threadpool_free(hp.threadpool);
-@@ -1948,14 +2007,25 @@ struct llama_moe_cache::impl {
+@@ -1948,14 +2011,25 @@ struct llama_moe_cache::impl {
          }
      }
  
@@ -1186,7 +1190,7 @@ index 70dc34981..2777cef7d 100644
              const_cast<char *>("ggml_internal_cache_assign"));
          res->op_params[GGML_INTERNAL_OP_PARAMS + 0] = il;
          res->op_params[GGML_INTERNAL_OP_PARAMS + 1] = g.n_slots;
-@@ -1963,50 +2033,52 @@ struct llama_moe_cache::impl {
+@@ -1963,50 +2037,52 @@ struct llama_moe_cache::impl {
          if (share) {
              res->op_params[GGML_INTERNAL_OP_PARAMS + 3] = (int32_t) cpu_share_q;
              res->op_params[GGML_INTERNAL_OP_PARAMS + 4] = n_zero;
@@ -1255,7 +1259,7 @@ index 70dc34981..2777cef7d 100644
              return false;
          }
          hp.threadpool_new  = (decltype(ggml_threadpool_new) *)             ggml_backend_reg_get_proc_address(cpu_reg, "ggml_threadpool_new");
-@@ -2026,22 +2098,68 @@ struct llama_moe_cache::impl {
+@@ -2026,22 +2102,68 @@ struct llama_moe_cache::impl {
              }
          }
  
@@ -1334,7 +1338,7 @@ index 70dc34981..2777cef7d 100644
          }
  
          // the device must run the two ops with this host memory
-@@ -2054,19 +2172,10 @@ struct llama_moe_cache::impl {
+@@ -2054,19 +2176,10 @@ struct llama_moe_cache::impl {
          ggml_tensor * ids     = ctx ? ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, n_expert_used, 1) : nullptr;
          ggml_tensor * input   = ctx ? ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, n_in, 1, 1) : nullptr;
          ggml_tensor * experts = ctx ? ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, n_out, n_expert_used, 1) : nullptr;
@@ -1356,7 +1360,7 @@ index 70dc34981..2777cef7d 100644
          return true;
      }
  
-@@ -2084,7 +2193,7 @@ struct llama_moe_cache::impl {
+@@ -2084,7 +2197,7 @@ struct llama_moe_cache::impl {
      // the CPU part of layer il for the tokens of selected: the chain that build gives for the experts of the host, copied once
      // its inputs are the arguments of the call in the host memory, and its result is where the device reads it
      // nullptr if the chain reads a tensor that is not in host memory
@@ -1365,7 +1369,7 @@ index 70dc34981..2777cef7d 100644
              llama_moe_cache_build_experts_t build, void * user_data) {
          const int64_t n_tokens = selected->ne[1];
          GGML_ASSERT(n_tokens >= 1 && n_tokens <= max_in_graph);
-@@ -2129,7 +2238,7 @@ struct llama_moe_cache::impl {
+@@ -2129,7 +2242,7 @@ struct llama_moe_cache::impl {
          size_t offset = 64;
          for (ggml_tensor * t : { t_ids, t_sel, t_input }) {
              ggml_tensor * arg = ggml_new_tensor(ctx, t->type, GGML_MAX_DIMS, t->ne);
@@ -1374,7 +1378,7 @@ index 70dc34981..2777cef7d 100644
                  return nullptr;
              }
              offset += GGML_PAD(ggml_nbytes(arg), 64);
-@@ -2138,7 +2247,7 @@ struct llama_moe_cache::impl {
+@@ -2138,7 +2251,7 @@ struct llama_moe_cache::impl {
  
          ggml_tensor * out = llama_moe_cache_copy_graph(ctx, t_res, map);
          if (out == nullptr || out->type != GGML_TYPE_F32 || out->view_src != nullptr || !ggml_is_contiguous(out) || ggml_nrows(out) != ggml_nelements(selected) ||
@@ -1383,7 +1387,7 @@ index 70dc34981..2777cef7d 100644
              return nullptr;
          }
  
-@@ -2183,8 +2292,11 @@ struct llama_moe_cache::impl {
+@@ -2183,8 +2296,11 @@ struct llama_moe_cache::impl {
          }
  
          res->cache    = this;
@@ -1395,7 +1399,7 @@ index 70dc34981..2777cef7d 100644
          res->n_result = ggml_nelements(out);
          res->graph    = graph;
          return res.get();
-@@ -2197,14 +2309,19 @@ struct llama_moe_cache::impl {
+@@ -2197,14 +2313,19 @@ struct llama_moe_cache::impl {
      }
  
      void serve(const host_part::part & p) {
@@ -1417,7 +1421,7 @@ index 70dc34981..2777cef7d 100644
          size_t n_miss = 0;
          for (int64_t i = 0; i < p.n_ids; ++i) {
              n_miss += host_ids[i] >= 0 && std::find(host_ids, host_ids + i, host_ids[i]) == host_ids + i;
-@@ -2232,9 +2349,69 @@ struct llama_moe_cache::impl {
+@@ -2232,9 +2353,69 @@ struct llama_moe_cache::impl {
              if (!hp.failed.exchange(true)) {
                  LLAMA_LOG_ERROR("%s: failed to compute the CPU share of the MoE cache, the results are invalid\n", __func__);
              }
@@ -1488,7 +1492,7 @@ index 70dc34981..2777cef7d 100644
      }
  
      // the part of build_assign that the slots do not need (the lists of the cached experts, the clock, the counters), in place on the lists
-@@ -2249,11 +2426,15 @@ struct llama_moe_cache::impl {
+@@ -2249,11 +2430,15 @@ struct llama_moe_cache::impl {
  
      // the device copies the experts that build_assign found missing from the host memory of w to the cached experts of w
      // the result is assign, in place: a matmul that takes its slots from the result follows the copy
@@ -1505,7 +1509,7 @@ index 70dc34981..2777cef7d 100644
          return res;
      }
  
-@@ -2276,7 +2457,7 @@ struct llama_moe_cache::impl {
+@@ -2276,7 +2461,7 @@ struct llama_moe_cache::impl {
          const int64_t n_expert = g.ref[0]->ne[2];
          const int64_t n_layer  = layers.size();
          const int64_t n_log    = max_in_graph*n_expert_used; // selected experts of a lookup
@@ -1514,7 +1518,7 @@ index 70dc34981..2777cef7d 100644
          g.dev.map      = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_expert, n_layer);
          g.dev.lru      = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 4*g.n_slots + 2*moe_cache_lru::n_class + 4 + 2*n_log);
          g.dev.crf      = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_expert, n_layer);
-@@ -2290,6 +2471,16 @@ struct llama_moe_cache::impl {
+@@ -2290,6 +2475,16 @@ struct llama_moe_cache::impl {
          if (hp.ok) {
              g.dev.carry = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_layer);
              ggml_format_name(g.dev.carry, "moe_cache.%d.carry", ig);
@@ -1531,7 +1535,7 @@ index 70dc34981..2777cef7d 100644
          }
          if (!supports_in_graph(g)) {
              g.dev = {};
-@@ -2397,6 +2588,12 @@ struct llama_moe_cache::impl {
+@@ -2397,6 +2592,12 @@ struct llama_moe_cache::impl {
                  }
                  ggml_backend_tensor_set(g.dev.carry, carry.data(), 0, ggml_nbytes(g.dev.carry));
              }
@@ -1544,7 +1548,7 @@ index 70dc34981..2777cef7d 100644
  
              g.dev.host_newer = false;
          }
-@@ -2467,6 +2664,35 @@ struct llama_moe_cache::impl {
+@@ -2467,6 +2668,40 @@ struct llama_moe_cache::impl {
          g.dev.counts[0] = counts[0];
          g.dev.counts[1] = counts[1];
          g.dev.dev_newer = false;
@@ -1577,10 +1581,76 @@ index 70dc34981..2777cef7d 100644
 +            }
 +        }
 +        LLAMA_LOG_INFO("%s: %zu cached experts, %zu wrong, %d of %d slots in use\n", __func__, n, n_bad, g.lru.n_filled, g.n_slots);
++    }
++
++    // whether the CPU computes misses of the lookups within the graph
++    bool splits() const {
++        return !choose || chooser.split();
      }
  
      // before a graph is computed, the side that looks up the layers of a group in it gets the state of the cache
-@@ -3504,17 +3730,36 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+@@ -2474,7 +2709,22 @@ struct llama_moe_cache::impl {
+         input(impl * cache, int32_t ig, bool in_graph) : cache(cache), ig(ig), in_graph(in_graph) {}
+ 
+         void set_input(const llama_ubatch * ubatch) override {
+-            GGML_UNUSED(ubatch);
++            if (first && cache->choose) {
++                if (in_graph && ubatch->n_tokens == 1) {
++                    bool ready = false;
++                    for (const auto & m : cache->hp.mem) {
++                        ready = ready || (m && m->cost != nullptr && m->cost[0].valid);
++                    }
++                    const int n = cache->chooser.n_trials();
++                    cache->chooser.token(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now().time_since_epoch()).count(), split, ready);
++                    if (cache->chooser.n_trials() != n) {
++                        LLAMA_LOG_INFO("%s: %.2f ms per token with the CPU, %.2f without: %s\n", __func__, cache->chooser.token_ns(true)/1e6,
++                            cache->chooser.token_ns(false)/1e6, cache->chooser.split() ? "the CPU computes a part of the misses" : "all misses are copied");
++                    }
++                } else {
++                    cache->chooser.pause();
++                }
++            }
+             if (in_graph) {
+                 cache->upload(cache->groups[ig]);
+             } else {
+@@ -2483,6 +2733,9 @@ struct llama_moe_cache::impl {
+         }
+ 
+         bool can_reuse(const llm_graph_params & params) override {
++            if (in_graph && cache->splits() != split) {
++                return false;
++            }
+             // the side of a group with a host part depends on the threads of the context (see lookup_in_graph)
+             if (cache->groups[ig].dev.carry != nullptr) {
+                 cache->hp.n_threads_next.store(host_threads(params.cparams, params.ubatch.n_tokens));
+@@ -2495,6 +2748,8 @@ struct llama_moe_cache::impl {
+         int32_t ig;
+         bool in_graph;
+         bool spare = false; // host_threads_spare when the graph was built
++        bool split = false; // splits() when the graph was built
++        bool first = false; // one input of each graph
+     };
+ 
+     // true if the graph g looks up the experts of the layers of group ig within the graph
+@@ -3447,6 +3702,8 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+     if (ig >= 0 && pimpl->groups[ig].dev.ok) {
+         auto input = std::make_unique<impl::input>(pimpl.get(), ig, in_graph);
+         input->spare = impl::host_threads_spare(g.cparams, g.ubatch.n_tokens);
++        input->split = pimpl->splits();
++        input->first = std::none_of(pimpl->layers.begin(), pimpl->layers.begin() + il, [&](const impl::layer & l) { return l.ig >= 0 && pimpl->groups[l.ig].dev.ok; });
+         g.res->add_input(std::move(input));
+     }
+ 
+@@ -3487,7 +3744,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+ 
+     if (in_graph) {
+         // the layers that can have a CPU part leave the CPU share of their misses to the host, as with a slot map
+-        const bool share = cpu_map != nullptr && pimpl->groups[ig].dev.carry != nullptr;
++        const bool share = cpu_map != nullptr && pimpl->groups[ig].dev.carry != nullptr && pimpl->splits();
+         if (share) {
+             pimpl->hp.n_threads_next.store(impl::host_threads(g.cparams, g.ubatch.n_tokens));
+         }
+@@ -3504,17 +3761,36 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
  
          // the copies, each passes the lookup on: a matmul that takes its slots from the last one follows them all
          ggml_tensor * filled = assign;
@@ -1618,7 +1688,7 @@ index 70dc34981..2777cef7d 100644
          ggml_tensor * book = pimpl->build_book(ctx0, pimpl->groups[ig], key_il, assign);
          ggml_backend_sched_set_tensor_backend(g.sched, book, pimpl->backend(il));
          ggml_build_forward_expand(g.gf, book);
-@@ -3582,14 +3827,17 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
+@@ -3582,14 +3858,17 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
      ggml_tensor * ticket = nullptr;
      ggml_tensor * input  = nullptr;
      ggml_tensor * sel    = nullptr;
@@ -1639,7 +1709,7 @@ index 70dc34981..2777cef7d 100644
              ggml_backend_sched_set_tensor_backend(g.sched, ticket, pimpl->backend(lookup.il));
              g.cb(ticket, "ffn_moe_host_call", lookup.il);
              ggml_build_forward_expand(g.gf, ticket);
-@@ -3604,7 +3852,7 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
+@@ -3604,7 +3883,7 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
          g.cb(experts, "ffn_moe_down_merged", lookup.il);
      }
      if (ticket != nullptr) {
@@ -1648,7 +1718,7 @@ index 70dc34981..2777cef7d 100644
          ggml_backend_sched_set_tensor_backend(g.sched, experts, pimpl->backend(lookup.il));
          g.cb(experts, "ffn_moe_down_merged", lookup.il);
      } else if (lookup.host_ids != nullptr) {
-@@ -3774,8 +4022,10 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
+@@ -3774,8 +4053,10 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
      if (pimpl->buf_host) {
          res[ggml_backend_buffer_get_type(pimpl->buf_host.get())] += pimpl->buf_host_size;
      }
@@ -2307,10 +2377,10 @@ index 000000000..aab5c1225
 +} // namespace jukebox
 diff --git a/vendor/jukebox/include/jukebox/costs.h b/vendor/jukebox/include/jukebox/costs.h
 new file mode 100644
-index 000000000..4709210d2
+index 000000000..69e32d865
 --- /dev/null
 +++ b/vendor/jukebox/include/jukebox/costs.h
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,182 @@
 +// What copies and the CPU cost, learned while running. Host code, no CUDA.
 +#pragma once
 +#include "policy.h"
@@ -2394,6 +2464,102 @@ index 000000000..4709210d2
 +    LineFit              copy;
 +    LineFit              background;
 +    std::vector<LineFit> host;
++};
++
++// Whether to share the misses with the CPU at all, by the time that the tokens really take. The costs above do not know everything: a call of
++// the CPU costs time in each layer even if it gets no expert, and an expert that it computes is not in the cache for the next tokens.
++// Both ways take turns: with, without, then with again. After a change the tokens are slower for a while, these are not counted: the engine
++// has a new graph, and without the CPU the cache gets other experts, which takes some hundred tokens. So the turn without the CPU is a long
++// one, unless its start is far slower already.
++class Chooser {
++public:
++    static constexpr int block   = 72;   // tokens of a turn
++    static constexpr int skip    = 40;   // of these not counted
++    static constexpr int longer  = 320;  // tokens that the turn without the CPU goes on
++    static constexpr int counted = 96;   // the last ones of these count
++    static constexpr int settle  = 64;   // tokens before the first trial
++    static constexpr int lasting = 4096; // tokens until the next trial, a quarter of it after a close one
++
++    // for the next graph
++    bool split() const { return choice; }
++
++    // at the start of the graph of one token. ns: the time now. used: whether this graph shares the misses
++    // ready: the costs are known. Before that the misses are shared, so that they can be measured
++    void token(double ns, bool used, bool ready) {
++        const double t = ns - last;
++        if (last > 0 && turn >= 0) {
++            // not the time between two requests, nor a stall
++            const bool pause = t > 1e9 || (typical > 0 && t > 4*typical);
++            if (used_last == way(turn) && !pause) {
++                typical = typical > 0 ? 0.9*typical + 0.1*t : t;
++                if (++pos > (turn == 2 ? longer - counted : skip)) {
++                    sum[used_last] += t;
++                    n[used_last]++;
++                }
++                // no need to go on if the first tokens without the CPU are far slower
++                const bool clear = turn == 1 && n[0] >= 8 && sum[0]*n[1] > 1.5*sum[1]*n[0];
++                if (pos == (turn == 2 ? longer : block) || clear) {
++                    end_turn();
++                }
++            }
++        } else if (last > 0 && ready && --rest <= 0) {
++            turn    = 0;
++            // the misses are shared already, unless the last trial was against it
++            pos     = choice ? skip : 0;
++            typical = 0;
++            choice  = true;
++            sum[0]  = sum[1] = 0;
++            n[0]    = n[1]   = 0;
++        }
++        last      = ns;
++        used_last = used;
++    }
++
++    // something else is computed: the time until the next token is not that of a token
++    void pause() { last = 0; }
++
++    int    n_trials() const         { return trials; }
++    double token_ns(bool s) const   { return mean[s]; } // in the last trial
++
++private:
++    static bool way(int turn) { return turn == 0 || turn == 3; }
++
++    void end_turn() {
++        pos = 0;
++        turn++;
++        if (turn == 2 || turn == 4) {
++            const double with    = sum[1]/n[1];
++            const double without = sum[0]/n[0];
++            const double ratio   = with/without;
++            if (turn == 4 || ratio > 1.0 || ratio < 0.75) {
++                // about the same speed: without, the cache may still get better
++                choice  = ratio < 0.95;
++                mean[0] = without;
++                mean[1] = with;
++                rest    = ratio > 0.9 && ratio < 1.1 ? lasting/4 : lasting;
++                turn    = -1;
++                trials++;
++                return;
++            }
++        }
++        if (turn == 2) { // what the cache had at first does not count
++            sum[0] = 0;
++            n[0]   = 0;
++        }
++        choice = way(turn);
++    }
++
++    bool   choice    = true;
++    bool   used_last = true;
++    int    turn      = -1; // -1: no trial
++    int    pos       = 0;
++    int    rest      = settle;
++    int    trials    = 0;
++    double last      = 0;
++    double typical   = 0;
++    double sum[2]    = {};
++    double mean[2]   = {};
++    int    n[2]      = {};
 +};
 +
 +} // namespace jukebox

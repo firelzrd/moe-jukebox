@@ -4,6 +4,7 @@ Runs mixture-of-experts models whose experts do not fit in VRAM. Like a jukebox,
 
 - **Cache.** The experts stay in RAM, the ones in use have a copy in VRAM. Which one is replaced depends on how often and how recently each was used.
 - **Split.** A missing expert is either copied to the GPU or computed on the CPU, whichever ends sooner. The times are measured while the model runs, so there is nothing to tune for a machine.
+- **Only if it helps.** With small experts, a fast link or few misses, plain copies can be faster than the split. Both are tried while the model generates, and the faster way stays.
 - **Background copies.** While the link is idle, an expert that the CPU computes now is also copied for the next tokens.
 - **All links at once.** With [bunsui](https://github.com/firelzrd/bunsui), a second GPU helps with the copies of the first one over its own link and NVLink. The copy is divided into chunks that each GPU takes when it is free, so a late helper costs nothing.
 
@@ -23,6 +24,23 @@ An empty cell was not measured. Without the split, every miss is copied, and bun
 
 In further runs with bunsui (900 MiB on each GPU alone, 1800 MiB on both), all cached experts were compared with those in RAM at the end: no wrong byte. The perplexity is 3.624 if all misses are copied, and 3.62 to 3.64 with the split, because the CPU and the GPU round differently.
 
+### Split or plain copies
+
+The table above is with the split all the time (now `LLAMA_MOE_CACHE_BALANCE=2`). With `=1` the engine chooses. OLMoE again, but 1600 generated tokens including the trials, ms per token, two runs each:
+
+| | VRAM | always split | plain copies | chosen by itself |
+|---|---|---|---|---|
+| GPU0 (x16) | 900 MiB | 7.4, 7.9 | 14.3, 14.3 | 8.0, 8.0 (split) |
+| GPU0 (x16) | 1800 MiB | 4.8, 4.7 | 6.0, 6.0 | 4.6, 4.9 (split) |
+| GPU0 (x16) | 3000 MiB | 2.6, 2.5 | 2.3, 2.3 | 2.4, 2.6 (plain) |
+| GPU1 (x4) | 900 MiB | 9.1, 9.1 | 14.9, 14.9 | 9.0, 8.7 (split) |
+| GPU1 (x4) | 1800 MiB | 4.7, 4.5 | 6.2, 6.2 | 4.9, 3.9 (split) |
+| GPU1 (x4) | 3000 MiB | 2.6, 2.6 | 2.4, 2.4 | 2.5, 2.6 (plain) |
+
+Qwen4-35B-A3B (Q2_K, 40 layers of 256 experts of 1.2 MB) on GPU0 with about 4.1 GiB of VRAM for the experts, together with another change to the attention: 92.9 and 88.1 tokens/s chosen by itself (plain copies both times), 92.1 and 91.8 with plain copies, 1800 generated tokens. So 1.5% of the speed went into the trial on average. In shorter runs of 1000 tokens, always splitting gave 84.7 and 84.9 tokens/s, plain copies 88.5 and 89.5.
+
+The trial costs time. If both ways are about as fast, the first one ends after about 600 generated tokens, later ones follow every 1000 to 4000 tokens. The result is kept until the model is unloaded. For short runs, set the way yourself: `LLAMA_MOE_CACHE_BALANCE=2`, or `--moe-cache-cpu-share 0` without the variable for plain copies.
+
 ## What is in here
 
 | | |
@@ -30,7 +48,7 @@ In further runs with bunsui (900 MiB on each GPU alone, 1800 MiB on both), all c
 | `include/jukebox/policy.h` | the decisions as plain functions: split, share, score. For kernels, host code and simulators |
 | `include/jukebox/cache.cuh` | the lookup and the bookkeeping, for the inside of a CUDA kernel |
 | `include/jukebox/copy.cuh`, `share.h` | the copies, alone or shared with other GPUs |
-| `include/jukebox/costs.h` | learns what copies and the CPU cost |
+| `include/jukebox/costs.h` | learns what copies and the CPU cost, and whether the split makes the tokens faster |
 | `patches/` | llama.cpp with all of it, and the experimental swap |
 
 The headers do not depend on an engine. They are inlined into the kernels of the engine and work in place on its memory, so the lookup adds no kernel, launch or synchronization. Only a GPU that helps another one runs a kernel of its own.
@@ -55,7 +73,7 @@ build/bin/llama-server -m model.gguf -ngl 99 -cmoe -lm none \
 
 | Variable | |
 |---|---|
-| `LLAMA_MOE_CACHE_BALANCE=1` | the measured split. Needs a `--moe-cache-cpu-share` above 0, which is used until there are measurements |
+| `LLAMA_MOE_CACHE_BALANCE=1` | the measured split, as long as it is faster than plain copies. 2: always split. Needs a `--moe-cache-cpu-share` above 0, which is used until there are measurements |
 | `LLAMA_MOE_CACHE_BACKGROUND=1.5` | background copies of experts used at least 1.5 times as much as the one they replace, 0 for none |
 | `GGML_CUDA_BUNSUI=0` | no help of other GPUs |
 | `LLAMA_MOE_CACHE_CHECK=1` | compares all cached experts with those in RAM (slow) |
@@ -84,6 +102,7 @@ Not tried yet: a model that is really larger than the RAM. Known weakness: promp
 - NVIDIA GPUs. The help of another GPU needs native atomics between the two, e.g. over NVLink.
 - Leave two CPU threads free (`-t`), else the CPU does not take part.
 - The split depends on measured times, and the CPU and the GPU round differently. So the output is not the same bit by bit from run to run.
+- The choice between split and plain copies uses the tokens that are generated one at a time. With speculative decoding it does not change.
 - Long prompts in large batches use nearly all experts and do not go through the cache.
 
 ## Tests

@@ -83,4 +83,100 @@ private:
     std::vector<LineFit> host;
 };
 
+// Whether to share the misses with the CPU at all, by the time that the tokens really take. The costs above do not know everything: a call of
+// the CPU costs time in each layer even if it gets no expert, and an expert that it computes is not in the cache for the next tokens.
+// Both ways take turns: with, without, then with again. After a change the tokens are slower for a while, these are not counted: the engine
+// has a new graph, and without the CPU the cache gets other experts, which takes some hundred tokens. So the turn without the CPU is a long
+// one, unless its start is far slower already.
+class Chooser {
+public:
+    static constexpr int block   = 72;   // tokens of a turn
+    static constexpr int skip    = 40;   // of these not counted
+    static constexpr int longer  = 320;  // tokens that the turn without the CPU goes on
+    static constexpr int counted = 96;   // the last ones of these count
+    static constexpr int settle  = 64;   // tokens before the first trial
+    static constexpr int lasting = 4096; // tokens until the next trial, a quarter of it after a close one
+
+    // for the next graph
+    bool split() const { return choice; }
+
+    // at the start of the graph of one token. ns: the time now. used: whether this graph shares the misses
+    // ready: the costs are known. Before that the misses are shared, so that they can be measured
+    void token(double ns, bool used, bool ready) {
+        const double t = ns - last;
+        if (last > 0 && turn >= 0) {
+            // not the time between two requests, nor a stall
+            const bool pause = t > 1e9 || (typical > 0 && t > 4*typical);
+            if (used_last == way(turn) && !pause) {
+                typical = typical > 0 ? 0.9*typical + 0.1*t : t;
+                if (++pos > (turn == 2 ? longer - counted : skip)) {
+                    sum[used_last] += t;
+                    n[used_last]++;
+                }
+                // no need to go on if the first tokens without the CPU are far slower
+                const bool clear = turn == 1 && n[0] >= 8 && sum[0]*n[1] > 1.5*sum[1]*n[0];
+                if (pos == (turn == 2 ? longer : block) || clear) {
+                    end_turn();
+                }
+            }
+        } else if (last > 0 && ready && --rest <= 0) {
+            turn    = 0;
+            // the misses are shared already, unless the last trial was against it
+            pos     = choice ? skip : 0;
+            typical = 0;
+            choice  = true;
+            sum[0]  = sum[1] = 0;
+            n[0]    = n[1]   = 0;
+        }
+        last      = ns;
+        used_last = used;
+    }
+
+    // something else is computed: the time until the next token is not that of a token
+    void pause() { last = 0; }
+
+    int    n_trials() const         { return trials; }
+    double token_ns(bool s) const   { return mean[s]; } // in the last trial
+
+private:
+    static bool way(int turn) { return turn == 0 || turn == 3; }
+
+    void end_turn() {
+        pos = 0;
+        turn++;
+        if (turn == 2 || turn == 4) {
+            const double with    = sum[1]/n[1];
+            const double without = sum[0]/n[0];
+            const double ratio   = with/without;
+            if (turn == 4 || ratio > 1.0 || ratio < 0.75) {
+                // about the same speed: without, the cache may still get better
+                choice  = ratio < 0.95;
+                mean[0] = without;
+                mean[1] = with;
+                rest    = ratio > 0.9 && ratio < 1.1 ? lasting/4 : lasting;
+                turn    = -1;
+                trials++;
+                return;
+            }
+        }
+        if (turn == 2) { // what the cache had at first does not count
+            sum[0] = 0;
+            n[0]   = 0;
+        }
+        choice = way(turn);
+    }
+
+    bool   choice    = true;
+    bool   used_last = true;
+    int    turn      = -1; // -1: no trial
+    int    pos       = 0;
+    int    rest      = settle;
+    int    trials    = 0;
+    double last      = 0;
+    double typical   = 0;
+    double sum[2]    = {};
+    double mean[2]   = {};
+    int    n[2]      = {};
+};
+
 } // namespace jukebox
