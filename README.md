@@ -31,7 +31,7 @@ In further runs with bunsui (900 MiB on each GPU alone, 1800 MiB on both), all c
 | `include/jukebox/cache.cuh` | the lookup and the bookkeeping, for the inside of a CUDA kernel |
 | `include/jukebox/copy.cuh`, `share.h` | the copies, alone or shared with other GPUs |
 | `include/jukebox/costs.h` | learns what copies and the CPU cost |
-| `patches/` | llama.cpp with all of it |
+| `patches/` | llama.cpp with all of it, and the experimental swap |
 
 The headers do not depend on an engine. They are inlined into the kernels of the engine and work in place on its memory, so the lookup adds no kernel, launch or synchronization. Only a GPU that helps another one runs a kernel of its own.
 
@@ -60,9 +60,27 @@ build/bin/llama-server -m model.gguf -ngl 99 -cmoe -lm none \
 | `GGML_CUDA_BUNSUI=0` | no help of other GPUs |
 | `LLAMA_MOE_CACHE_CHECK=1` | compares all cached experts with those in RAM (slow) |
 
+## Experimental: models larger than the RAM
+
+A second patch, to be applied after the first one, keeps only a part of the experts in RAM. The others are only in VRAM, and when one of them is replaced, it changes places with the expert that comes in. So the experts must fit in VRAM and RAM together, not in RAM alone. It is off by default.
+
+```sh
+git apply ../moe-jukebox/patches/llama.cpp-9bee00577-swap.patch
+
+LLAMA_MOE_CACHE_SWAP=1 LLAMA_MOE_CACHE_BALANCE=1 LLAMA_MOE_CACHE_BACKGROUND=1.5 \
+build/bin/llama-server -m model.gguf -ngl 99 -cmoe -lm mmap --no-warmup \
+    --moe-cache-mib 14000 --moe-cache-host-mib 40000 --moe-cache-cpu-share 0.5
+```
+
+`--moe-cache-host-mib` is the RAM for the experts, it is pinned. If they do not fit in both, the log says so and nothing is swapped. The model file is never changed.
+
+OLMoE as above, 3720 MiB of experts with 1800 MiB of VRAM and 2000 MiB of RAM: 4.6 ms per token on GPU0 and 4.8 ms on GPU1, against 4.0 and 4.4 ms with all experts in RAM. No expert was lost or damaged, and a greedy text of 48 tokens was the same as without swapping.
+
+Not tried yet: a model that is really larger than the RAM. Known weakness: prompts, or ends of prompts, of 9 to 31 tokens are slow (16 ms per token).
+
 ## Limits
 
-- The experts must fit in RAM.
+- The experts must fit in RAM, except with the experimental patch.
 - NVIDIA GPUs. The help of another GPU needs native atomics between the two, e.g. over NVLink.
 - Leave two CPU threads free (`-t`), else the CPU does not take part.
 - The split depends on measured times, and the CPU and the GPU round differently. So the output is not the same bit by bit from run to run.

@@ -1,0 +1,871 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index b9f67bab7..f316db9cc 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1783,6 +1783,8 @@ static void ggml_compute_forward_mul_mat_id(
+     char (*atomic_current_chunk)[CACHE_LINE_SIZE] = // [n_as]
+         incr_ptr_aligned(&wdata_cur, CACHE_LINE_SIZE * n_as, CACHE_LINE_SIZE);
+ 
++    int32_t * first_a = (int32_t *)(atomic_current_chunk) + 2; // in the first line, next to its counter
++
+     // Tiled matmul (see tiled.h); per-thread work buffers, 0 bytes when disabled. The
+     // reservation is unconditional, the per expert eligibility is decided at dispatch time
+     char * tiled_scratch = incr_ptr_aligned(&wdata_cur, ggml_tiled_wdata_size(nth, dst), 64);
+@@ -1837,7 +1839,8 @@ static void ggml_compute_forward_mul_mat_id(
+         // initialize matrix_row_counts
+         memset(matrix_row_counts, 0, n_as*sizeof(int64_t));
+ 
+-        // group rows by src0 matrix
++        // group rows by src0 matrix, the matrices in use are linked: next[a] is 1 + the one after a
++        *first_a = 0;
+         for (int64_t iid1 = 0; iid1 < ids->ne[1]; ++iid1) {
+             for (int id = 0; id < n_ids; ++id) {
+                 const int32_t i02 = *(const int32_t *) ((const char *) ids->data + iid1*ids->nb[1] + id*ids->nb[0]);
+@@ -1849,21 +1852,21 @@ static void ggml_compute_forward_mul_mat_id(
+                     continue;
+                 }
+ 
++                if (matrix_row_counts[i02] == 0) {
++                    // reset current_chunk
++                    *(atomic_int *)(atomic_current_chunk + i02) = nth;
++                    ((int32_t *)(atomic_current_chunk + i02))[1] = *first_a;
++                    *first_a = i02 + 1;
++                }
+                 MMID_MATRIX_ROW(i02, matrix_row_counts[i02]) = (struct mmid_row_mapping) {id, iid1};
+                 matrix_row_counts[i02] += 1;
+             }
+         }
+     }
+ 
+-    // reset current_chunk
+-    for (int cur_a = ith; cur_a < n_as; cur_a += nth) {
+-        atomic_int * current_chunk_ctr = (atomic_int *)(atomic_current_chunk + cur_a);
+-        *current_chunk_ctr = nth;
+-    }
+-
+     ggml_barrier(params->threadpool);
+ 
+-    for (int cur_a = 0; cur_a < n_as; ++cur_a) {
++    for (int cur_a = *first_a - 1; cur_a >= 0; cur_a = ((int32_t *)(atomic_current_chunk + cur_a))[1] - 1) {
+         const int64_t cne1 = matrix_row_counts[cur_a];
+ 
+         if (cne1 == 0) {
+diff --git a/ggml/src/ggml-cuda/internal-ops.cu b/ggml/src/ggml-cuda/internal-ops.cu
+index bc7e80bff..bdd2a7b74 100644
+--- a/ggml/src/ggml-cuda/internal-ops.cu
++++ b/ggml/src/ggml-cuda/internal-ops.cu
+@@ -91,10 +91,12 @@ static cache_state cache_state_init(
+     st.n_expert = crf->ne[0];
+     st.n_layer  = crf->ne[1];
+     st.n_slots  = op->op_params[GGML_INTERNAL_OP_PARAMS + 1];
+-    st.n_class  = op->op_params[GGML_INTERNAL_OP_PARAMS + 2];
++    st.n_class  = op->op_params[GGML_INTERNAL_OP_PARAMS + 2] & 0xff;
+     st.n_decay  = decay->ne[0] - st.n_class;
+     st.n_log    = (ggml_nelements(lru) - (4*(int64_t) st.n_slots + 2*st.n_class + 4))/2;
+     st.map      = map ? (int32_t *) map->data : nullptr;
++    st.place    = map && map->ne[2] == 2 ? st.map + ggml_nelements(crf) : nullptr;
++    st.last     = op->op_params[GGML_INTERNAL_OP_PARAMS + 2] >> 8;
+     st.key_of   = (int32_t *) lru->data;
+     st.prev     = st.key_of   + st.n_slots;
+     st.next     = st.prev     + st.n_slots;
+@@ -120,11 +122,11 @@ static bool cache_state_supported(
+     }
+     const int64_t il      = op->op_params[GGML_INTERNAL_OP_PARAMS + 0];
+     const int64_t n_slots = op->op_params[GGML_INTERNAL_OP_PARAMS + 1];
+-    const int64_t n_class = op->op_params[GGML_INTERNAL_OP_PARAMS + 2];
++    const int64_t n_class = op->op_params[GGML_INTERNAL_OP_PARAMS + 2] & 0xff;
+ 
+     return lru->type == GGML_TYPE_I32 && crf->type == GGML_TYPE_F32 && decay->type == GGML_TYPE_F32 &&
+         last_use->type == GGML_TYPE_I64 && clock->type == GGML_TYPE_I64 &&
+-        (map == nullptr || (map->type == GGML_TYPE_I32 && ggml_is_contiguous(map) && ggml_are_same_shape(map, crf))) &&
++        (map == nullptr || (map->type == GGML_TYPE_I32 && ggml_is_contiguous(map) && map->ne[0] == crf->ne[0] && map->ne[1] == crf->ne[1] && map->ne[2] <= 2 && map->ne[3] == 1)) &&
+         ggml_are_same_shape(crf, last_use) && clock->ne[0] == crf->ne[1] + 2 && ggml_nelements(crf) <= INT32_MAX &&
+         il >= 0 && il < crf->ne[1] && n_slots > 0 && n_slots <= INT32_MAX/8 && n_class > 0 && n_class <= WARP_SIZE && decay->ne[0] >= n_class &&
+         ggml_nelements(lru) >= 4*n_slots + 2*n_class + 4;
+@@ -151,7 +153,9 @@ static __global__ void cache_book(const cache_state st, const int il) {
+ // ggml_internal_cache_assign: give a cache slot to each selected expert of a layer
+ // args: ids I32 [n_used, n_tokens]: the selected experts, in [0, n_expert), then map, lru, crf, last_use, clock, decay, and carry for a share
+ //       and bg for copies in the background
+-// params: layer, n_slots, n_class, and for a share: the share of the misses in 1/65536, n_zero,
++//       map can have a second plane: the row of each expert in the host memory, -1 for none (see jukebox::State::place). The experts in the
++//       result are these rows then, with the bit jukebox::exchange if the expert in the slot goes to the row
++// params: layer, n_slots, n_class + 256*jukebox::State::last, and for a share: the share of the misses in 1/65536, n_zero,
+ //         the address of the jukebox::Costs in host memory (int64, 0 for the fixed share), the position of the layer in the graph for bg
+ // dst:  I32 [n_used*n_tokens, 4]: the slot of each selected expert, the expert to copy to that slot (-1 if none),
+ //       the slot if the expert was cached (else -1), the slot if the expert is copied (else -1)
+@@ -245,7 +249,8 @@ static __global__ void cache_help(jukebox::Job * jobs, const int n_jobs, const u
+ // args: fills I32 [n, 2 or more]: the row of the tensor, then the row of the host memory to copy there, -1 for none
+ //       rows  any type, the rows are the slices of dimension dim
+ // params: address of the host memory (int64), dim, address of jukebox::copy_blocks jukebox::CopyTime in host memory (int64) or 0,
+-//         1 + the position of the layer in the graph for a copy in the background, and 1 if it is the last one of the layer
++//         1 + the position of the layer in the graph for a copy in the background, 1 if it is the last one of the layer,
++//         and 1 if it must wait for the host calls so far
+ // nothing in the graph waits for a copy in the background, but the assign that uses its entry of the ring again, and the end of the graph
+ // the result is fills, in place: a node that reads the copied rows takes their rows from the result, so that it follows the copy
+ static const char * ggml_cuda_internal_cache_fill_host(const ggml_tensor * op) {
+@@ -435,6 +440,10 @@ static void ggml_cuda_internal_cache_fill(ggml_backend_cuda_context & ctx, ggml_
+     if (const int pos = dst->op_params[GGML_INTERNAL_OP_PARAMS + 5]; pos > 0) {
+         cudaStream_t side = cache_side_stream(as, CUDA_CACHE_FILL_STREAMS + 2);
+         cache_stream_wait(as, side, ctx.stream());
++        // a copy that writes to the host memory: the host may be reading this row for the call before it
++        if (dst->op_params[GGML_INTERNAL_OP_PARAMS + 7] && !as.calls.empty()) {
++            cache_stream_wait(as, side, as.streams[CUDA_CACHE_FILL_STREAMS + 1]);
++        }
+         cache_launch_fill(ctx, dst, side, CUDA_CACHE_FILL_STREAMS);
+         if (dst->op_params[GGML_INTERNAL_OP_PARAMS + 6]) {
+             const int ring = (pos - 1) % CUDA_CACHE_RING;
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 2777cef7d..abf65a66a 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -264,6 +264,7 @@ struct moe_cache_lru {
+     struct fill {
+         int32_t expert;
+         int32_t slot;
++        int32_t old = -1; // key of the expert that had the slot
+     };
+ 
+     // give a slot to each expert selected by ids (n_tokens tokens) in layer il
+@@ -356,9 +357,10 @@ struct moe_cache_lru {
+         // so consecutive experts often get consecutive slots and one upload
+         std::sort(misses.begin(), misses.end());
+         for (int32_t e : misses) {
+-            const int32_t s = victim(il);
++            const int32_t s   = victim(il);
++            const int32_t old = key_of[s];
+             assign(s, il, e);
+-            fills.push_back({ e, s });
++            fills.push_back({ e, s, old });
+         }
+         clock[il] += n_tokens;
+         return true;
+@@ -1142,6 +1144,22 @@ struct llama_moe_cache::impl {
+         moe_cache_lru host_lru;
+         std::vector<uint32_t> host_valid; // of each slot of the host tier: bit ip is set if it has the data of expert tensor ip
+ 
++        // LLAMA_MOE_CACHE_SWAP=1: the host RAM has rows for a part of the experts of all layers, the others are only in slots, and change places
++        // with the experts that replace them (see jukebox::State::place). The experts must fit in the slots and the rows together.
++        // The model files stay as they are, so whatever does not know the rows reads the experts there
++        struct {
++            ggml_context_ptr ctx;
++            std::vector<ggml_backend_buffer_ptr> bufs;
++            std::vector<ggml_tensor *> banks; // [.., .., n], one per expert tensor
++            int32_t n = 0;                    // rows, 0 if the group does not swap
++            std::vector<int32_t> place;       // [n_expert, n_layer] row of each expert, -1 if none
++            bool ready = false;
++
++            uint8_t * row(size_t ip, int32_t r) const {
++                return (uint8_t *) banks[ip]->data + (size_t) r*banks[ip]->nb[2];
++            }
++        } ram;
++
+         uint32_t host_valid_all() const {
+             return (uint32_t) ((1ull << ref.size()) - 1);
+         }
+@@ -1241,6 +1259,7 @@ struct llama_moe_cache::impl {
+     int32_t  n_zero    = 0; // zero slots per group
+ 
+     size_t host_size = 0; // host RAM tier between the device cache and the model files
++    bool   swap      = false; // the host tier has the experts that are not in the device cache (see group::ram)
+ 
+     // LLAMA_MOE_CACHE_BALANCE=1: instead of a fixed share, each lookup within the graph splits its misses so that the copies and the CPU
+     // end together, from the times measured so far. LLAMA_MOE_CACHE_BACKGROUND=G: while the bus is idle, the device also copies a miss
+@@ -1394,6 +1413,9 @@ struct llama_moe_cache::impl {
+             throw std::runtime_error("MoE cache requires a MoE model");
+         }
+ 
++        const char * env_swap = getenv("LLAMA_MOE_CACHE_SWAP");
++        swap = env_swap != nullptr && atoi(env_swap) != 0 && host_size > 0;
++
+         // the largest ubatch that no device offloads from the host experts
+         borrow_n_tokens = (uint32_t) max_batch;
+         while (borrow_n_tokens > 0 && offloads(borrow_n_tokens)) {
+@@ -1607,7 +1629,9 @@ struct llama_moe_cache::impl {
+                 });
+             });
+             // nor a group whose experts all fit in the device cache, they are read once
+-            if (budget_host > 0 && g.host && !pinned && g.n_slots < max_slots) {
++            if (swap && !pinned && g.host && g.n_slots < max_slots && n_scales == 0 && init_ram(g, budget_host, max_slots, no_alloc)) {
++                devices[g.id].host_buf_size += g.ram.n*(g.host_bytes/max_slots);
++            } else if (budget_host > 0 && g.host && !pinned && g.n_slots < max_slots) {
+                 g.host_chunk_slots = 1;
+                 while (g.host_chunk_slots < max_slots && chunk_size_host(g, g.host_chunk_slots + 1) <= host_chunk_size) {
+                     g.host_chunk_slots++;
+@@ -1813,7 +1837,7 @@ struct llama_moe_cache::impl {
+             // the groups with a host tier upload from its pinned slots instead
+             std::map<ggml_backend_reg_t, std::vector<const ggml_tensor *>> reg_experts;
+             for (const group & g : groups) {
+-                if (g.n_slots == 0 || !g.host || g.n_host_slots > 0) {
++                if (g.n_slots == 0 || !g.host || g.n_host_slots > 0 || g.ram.n > 0) {
+                     continue;
+                 }
+                 ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(devices[g.id].backend));
+@@ -1924,6 +1948,10 @@ struct llama_moe_cache::impl {
+                     LLAMA_LOG_INFO("%s: %2zu layers, %s: %5d slots (%.1f%%, %.1f tokens worth)\n", __func__,
+                         g.layers.size(), ggml_type_name(g.ref.back()->type), g.n_slots, 100.0*g.n_slots/(g.layers.size()*g.ref[0]->ne[2]),
+                         (double) g.n_slots/(g.layers.size()*n_expert_used));
++                    if (g.ram.n > 0) {
++                        LLAMA_LOG_INFO("%s: %2zu layers, swapped with %d rows in RAM (%.1f%%)\n", __func__,
++                            g.layers.size(), g.ram.n, 100.0*g.ram.n/(g.layers.size()*g.ref[0]->ne[2]));
++                    }
+                     if (g.n_host_slots > 0) {
+                         LLAMA_LOG_INFO("%s: %2zu layers, host: %5d slots (%.1f%%)\n", __func__,
+                             g.layers.size(), g.n_host_slots, 100.0*g.n_host_slots/(g.layers.size()*g.ref[0]->ne[2]));
+@@ -2012,6 +2040,125 @@ struct llama_moe_cache::impl {
+         return id >= 0 && id < (int32_t) hp.mem.size() ? hp.mem[id].get() : nullptr;
+     }
+ 
++    // the rows in RAM for the experts of group g: false if they and the slots do not hold all the experts
++    bool init_ram(group & g, size_t budget, int32_t n_all, bool no_alloc) const {
++        const int32_t n = (int32_t) std::min<size_t>(budget/(g.host_bytes/n_all), n_all);
++        if ((int64_t) n + g.n_slots < n_all || n < 2) {
++            LLAMA_LOG_WARN("%s: %d slots and %d rows in RAM do not hold the %d experts, they are not swapped\n", __func__, g.n_slots, n, n_all);
++            return false;
++        }
++        ggml_backend_buffer_type_t buft = devices[g.id].host_buft;
++        g.ram.ctx = init_ctx(g.ref.size());
++        for (const ggml_tensor * t : g.ref) {
++            ggml_tensor * bank = ggml_new_tensor_3d(g.ram.ctx.get(), t->type, t->ne[0], t->ne[1], n);
++            GGML_ASSERT(bank->nb[2] == t->nb[2]);
++            ggml_format_name(bank, "moe_cache.ram.%s", t->name);
++            if (!no_alloc) {
++                ggml_backend_buffer_ptr buf(ggml_backend_buft_alloc_buffer(buft, ggml_backend_buft_get_alloc_size(buft, bank)));
++                if (!buf || ggml_backend_buffer_get_type(buf.get()) != buft || buft == ggml_backend_cpu_buffer_type() ||
++                        ggml_backend_tensor_alloc(buf.get(), bank, ggml_backend_buffer_get_base(buf.get())) != GGML_STATUS_SUCCESS) {
++                    LLAMA_LOG_WARN("%s: failed to allocate %.2f MiB of pinned memory, the experts are not swapped\n", __func__, ggml_nbytes(bank)/1024.0/1024.0);
++                    g.ram.bufs.clear();
++                    g.ram.banks.clear();
++                    g.ram.ctx.reset();
++                    return false;
++                }
++                g.ram.bufs.push_back(std::move(buf));
++            }
++            g.ram.banks.push_back(bank);
++        }
++        g.ram.place.assign(layers.size()*g.ref[0]->ne[2], -1);
++        g.ram.n = n;
++        return true;
++    }
++
++    // after the warmup: the experts without a slot get rows, then the others while there are rows left
++    void fill_ram(group & g) {
++        if (g.ram.n == 0 || g.ram.ready) {
++            return;
++        }
++        const int64_t t0 = ggml_time_us();
++        std::vector<int32_t> keys;
++        for (const bool in_slot : { false, true }) {
++            for (int32_t il : g.layers) {
++                for (int32_t e = 0; e < g.lru.n_expert; ++e) {
++                    if ((g.lru.slot_map[il][e] < g.n_slots) == in_slot && (int32_t) keys.size() < g.ram.n) {
++                        g.ram.place[g.lru.make_key(il, e)] = (int32_t) keys.size();
++                        keys.push_back(g.lru.make_key(il, e));
++                    }
++                }
++            }
++        }
++        std::atomic<size_t> next{0};
++        std::vector<std::thread> threads;
++        for (int i = 0; i < 8; ++i) {
++            threads.emplace_back([&]() {
++                for (size_t r = next++; r < keys.size(); r = next++) {
++                    for (size_t ip = 0; ip < g.ram.banks.size(); ++ip) {
++                        const ggml_tensor * w = layers[g.lru.key_layer(keys[r])].experts[ip];
++                        memcpy(g.ram.row(ip, (int32_t) r), (const uint8_t *) w->data + g.lru.key_expert(keys[r])*w->nb[2], w->nb[2]);
++                    }
++                }
++            });
++        }
++        for (std::thread & t : threads) {
++            t.join();
++        }
++        g.ram.ready      = true;
++        g.dev.host_newer = true;
++        LLAMA_LOG_INFO("%s: %zu experts in RAM, %.2f GiB in %.2f s\n", __func__, keys.size(),
++            keys.size()*(g.host_bytes/(g.layers.size()*g.lru.n_expert))/1024.0/1024.0/1024.0, (ggml_time_us() - t0)/1e6);
++    }
++
++    // the host gives the slots of fills to their experts, and their rows to the experts without a row that had the slots
++    void swap_fills(group & g, int32_t il, ggml_backend_t backend) {
++        std::vector<uint8_t> tmp;
++        size_t expert_size = 0;
++        for (const ggml_tensor * t : g.ref) {
++            expert_size += t->nb[2];
++        }
++        constexpr size_t n_step = 8;
++        tmp.resize(n_step*expert_size);
++        for (size_t i0 = 0; i0 < fills.size(); i0 += n_step) {
++            const size_t i1 = std::min(fills.size(), i0 + n_step);
++            auto each = [&](bool only_back, auto && fn) {
++                for (size_t i = i0; i < i1; ++i) {
++                    const auto & f   = fills[i];
++                    const bool  back = f.old >= 0 && g.ram.place[f.old] < 0;
++                    const int32_t row = g.ram.place[g.lru.make_key(il, f.expert)];
++                    GGML_ASSERT(row >= 0);
++                    uint8_t * t = tmp.data() + (i - i0)*expert_size;
++                    for (size_t ip = 0; ip < g.banks.size(); ++ip) {
++                        const size_t size = g.banks[ip]->nb[2];
++                        if (back || !only_back) {
++                            fn(g.banks[ip], (size_t) f.slot*size, g.ram.row(ip, row), t, size);
++                        }
++                        t += size;
++                    }
++                }
++            };
++            each(true,  [&](ggml_tensor * bank, size_t offs, uint8_t *, uint8_t * t, size_t size) { ggml_backend_tensor_get_async(backend, bank, t, offs, size); });
++            ggml_backend_synchronize(backend);
++            each(false, [&](ggml_tensor * bank, size_t offs, uint8_t * r, uint8_t *, size_t size) { ggml_backend_tensor_set_async(backend, bank, r, offs, size); });
++            ggml_backend_synchronize(backend);
++            each(true,  [&](ggml_tensor *, size_t, uint8_t * r, uint8_t * t, size_t size) { memcpy(r, t, size); });
++            for (size_t i = i0; i < i1; ++i) {
++                int32_t & row = g.ram.place[g.lru.make_key(il, fills[i].expert)];
++                if (fills[i].old >= 0 && g.ram.place[fills[i].old] < 0) {
++                    g.ram.place[fills[i].old] = row;
++                    row = -1;
++                }
++            }
++        }
++    }
++
++    // the host memory from which the device of layer il copies the experts of w
++    const void * fill_source(const ggml_tensor * w, int32_t il) const {
++        const binding * b = find_binding(w, il);
++        const group & g = groups[layers[b->il].ig];
++        return g.ram.n > 0 ? g.ram.banks[b->ip]->data : w->data;
++    }
++
+     // the position of layer il in group g
+     static int32_t position(const group & g, int32_t il) {
+         return (int32_t) (std::find(g.layers.begin(), g.layers.end(), il) - g.layers.begin());
+@@ -2030,6 +2177,8 @@ struct llama_moe_cache::impl {
+         res->op_params[GGML_INTERNAL_OP_PARAMS + 0] = il;
+         res->op_params[GGML_INTERNAL_OP_PARAMS + 1] = g.n_slots;
+         res->op_params[GGML_INTERNAL_OP_PARAMS + 2] = moe_cache_lru::n_class;
++        // a copy in the background has ended before the layer n_ring positions later starts
++        res->op_params[GGML_INTERNAL_OP_PARAMS + 2] |= g.layers[std::min<size_t>(position(g, il) + n_ring, g.layers.size() - 1)] << 8;
+         if (share) {
+             res->op_params[GGML_INTERNAL_OP_PARAMS + 3] = (int32_t) cpu_share_q;
+             res->op_params[GGML_INTERNAL_OP_PARAMS + 4] = n_zero;
+@@ -2244,6 +2393,12 @@ struct llama_moe_cache::impl {
+             offset += GGML_PAD(ggml_nbytes(arg), 64);
+             map[t] = arg;
+         }
++        // the ids are rows of the RAM if the group swaps
++        const int32_t pil = layers[il].phys_il >= 0 ? layers[il].phys_il : il;
++        const group & g   = groups[layers[il].ig];
++        for (size_t ip = 0; ip < g.ram.banks.size(); ++ip) {
++            map[layers[pil].experts[ip]] = g.ram.banks[ip];
++        }
+ 
+         ggml_tensor * out = llama_moe_cache_copy_graph(ctx, t_res, map);
+         if (out == nullptr || out->type != GGML_TYPE_F32 || out->view_src != nullptr || !ggml_is_contiguous(out) || ggml_nrows(out) != ggml_nelements(selected) ||
+@@ -2424,11 +2579,11 @@ struct llama_moe_cache::impl {
+         return res;
+     }
+ 
+-    // the device copies the experts that build_assign found missing from the host memory of w to the cached experts of w
++    // the device copies the experts that build_assign found missing from the host memory src to the cached experts
+     // the result is assign, in place: a matmul that takes its slots from the result follows the copy
+-    ggml_tensor * build_fill(ggml_context * ctx, const ggml_tensor * w, ggml_tensor * cached, ggml_tensor * assign, const fill_time * times = nullptr, int32_t bg = 0, bool bg_last = false) const {
++    ggml_tensor * build_fill(ggml_context * ctx, const void * src, ggml_tensor * cached, ggml_tensor * assign, const fill_time * times = nullptr, int32_t bg = 0, bool bg_last = false) const {
+         ggml_tensor * res = ggml_custom_inplace(ctx, assign, &cached, 1, nullptr, 1, const_cast<char *>("ggml_internal_cache_fill"));
+-        const int64_t addr = (intptr_t) w->data;
++        const int64_t addr = (intptr_t) src;
+         memcpy(&res->op_params[GGML_INTERNAL_OP_PARAMS], &addr, sizeof(addr));
+         res->op_params[GGML_INTERNAL_OP_PARAMS + 2] = 2; // the experts are the rows
+         const int64_t addr_times = (intptr_t) times;
+@@ -2458,7 +2613,7 @@ struct llama_moe_cache::impl {
+         const int64_t n_layer  = layers.size();
+         const int64_t n_log    = max_in_graph*n_expert_used; // selected experts of a lookup
+         ggml_context * ctx = (g.dev.ctx = init_ctx(8)).get();
+-        g.dev.map      = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_expert, n_layer);
++        g.dev.map      = ggml_new_tensor_3d(ctx, GGML_TYPE_I32, n_expert, n_layer, g.ram.n > 0 ? 2 : 1); // then the rows in RAM
+         g.dev.lru      = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 4*g.n_slots + 2*moe_cache_lru::n_class + 4 + 2*n_log);
+         g.dev.crf      = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_expert, n_layer);
+         g.dev.last_use = ggml_new_tensor_2d(ctx, GGML_TYPE_I64, n_expert, n_layer);
+@@ -2541,8 +2696,8 @@ struct llama_moe_cache::impl {
+         for (int32_t il : g.layers) {
+             for (ggml_tensor * w : layers[il].experts) {
+                 // experts either sit in a pinned host buffer, or in mmap'd memory pinned here at load
+-                if ((ggml_backend_buffer_get_type(w->buffer) != buft_host && !pins.has(w)) ||
+-                        !ggml_backend_supports_op(backend, build_fill(ctx.get(), w, find_binding(w, il)->cached, assign))) {
++                if ((ggml_backend_buffer_get_type(w->buffer) != buft_host && !pins.has(w) && g.ram.n == 0) ||
++                        !ggml_backend_supports_op(backend, build_fill(ctx.get(), fill_source(w, il), find_binding(w, il)->cached, assign))) {
+                     return false;
+                 }
+             }
+@@ -2564,6 +2719,7 @@ struct llama_moe_cache::impl {
+                     map[lru.make_key(il, e)] = s < g.n_slots ? s : -1;
+                 }
+             }
++            std::copy(g.ram.place.begin(), g.ram.place.end(), map.end() - g.ram.place.size());
+ 
+             // in the order of the lru tensor, its log is empty
+             std::vector<int32_t> lists(ggml_nelements(g.dev.lru), 0);
+@@ -2625,6 +2781,7 @@ struct llama_moe_cache::impl {
+                 lru.slot_map[il][e] = s >= 0 ? s : lru.empty;
+             }
+         }
++        std::copy(map.end() - g.ram.place.size(), map.end(), g.ram.place.begin());
+         const int32_t * p = lists.data();
+         for (std::vector<int32_t> * v : { &lru.key_of, &lru.prev, &lru.next }) {
+             std::copy(p, p + g.n_slots, v->begin());
+@@ -2693,6 +2850,33 @@ struct llama_moe_cache::impl {
+             }
+         }
+         LLAMA_LOG_INFO("%s: %zu cached experts, %zu wrong, %d of %d slots in use\n", __func__, n, n_bad, g.lru.n_filled, g.n_slots);
++        if (g.ram.n == 0) {
++            return;
++        }
++        // each row has one expert, and no expert is lost
++        std::vector<int32_t> owner(g.ram.n, -1);
++        size_t n_row = 0, n_row_bad = 0, n_lost = 0, n_only = 0;
++        for (int32_t il : g.layers) {
++            for (int32_t e = 0; e < g.lru.n_expert; ++e) {
++                const int32_t r = g.ram.place[g.lru.make_key(il, e)];
++                if (r < 0) {
++                    n_lost += g.lru.slot_map[il][e] >= g.n_slots;
++                    n_only += g.lru.slot_map[il][e] <  g.n_slots;
++                    continue;
++                }
++                bool ok = r < g.ram.n && owner[r] < 0;
++                for (size_t ip = 0; ip < g.banks.size() && ok; ++ip) {
++                    const ggml_tensor * w = layers[il].experts[ip];
++                    ok = memcmp(g.ram.row(ip, r), (const uint8_t *) w->data + e*w->nb[2], w->nb[2]) == 0;
++                }
++                if (r < g.ram.n) {
++                    owner[r] = g.lru.make_key(il, e);
++                }
++                n_row++;
++                n_row_bad += !ok;
++            }
++        }
++        LLAMA_LOG_INFO("%s: %zu experts in RAM, %zu wrong, %zu only in slots, %zu lost\n", __func__, n_row, n_row_bad, n_only, n_lost);
+     }
+ 
+     // before a graph is computed, the side that looks up the layers of a group in it gets the state of the cache
+@@ -2701,6 +2885,7 @@ struct llama_moe_cache::impl {
+ 
+         void set_input(const llama_ubatch * ubatch) override {
+             GGML_UNUSED(ubatch);
++            GGML_ASSERT(cache->groups[ig].ram.n == 0 || cache->groups[ig].ram.ready);
+             if (in_graph) {
+                 cache->upload(cache->groups[ig]);
+             } else {
+@@ -2953,6 +3138,21 @@ struct llama_moe_cache::impl {
+         if (b == nullptr) {
+             return false;
+         }
++        if (const group & g = groups[layers[b->il].ig]; g.ram.n > 0) {
++            // the experts without a row are read from the model files: none, if copy_experts found those in the cache
++            const int32_t pil = layers[b->il].phys_il >= 0 ? layers[b->il].phys_il : b->il;
++            for (size_t offs = offset; offs < offset + size; ) {
++                const int32_t e = (int32_t) (offs/w->nb[2]);
++                const size_t  n = std::min(offset + size - offs, w->nb[2]);
++                const int32_t r = g.ram.place[g.lru.make_key(pil, e)];
++                const bool   pad = n < w->nb[2]; // the padding only has to be valid data
++                ggml_backend_tensor_set_async(backend, dst, r >= 0 ? g.ram.row(b->ip, r) : pad ? g.ram.row(b->ip, 0) : (const uint8_t *) w->data + offs, offs, n);
++                (r >= 0 || pad ? stats_tier.hits : stats_tier.misses) += !pad || r >= 0;
++                stats_tier.bytes += n;
++                offs += n;
++            }
++            return true;
++        }
+         group & tier = host_tier(groups[layers[b->il].ig]);
+         if (tier.n_host_slots == 0) {
+             return false;
+@@ -3120,9 +3320,16 @@ struct llama_moe_cache::impl {
+ 
+         // upload the missing experts, consecutive experts going to consecutive slots are uploaded together
+         size_t bytes = 0;
+-        const bool use_host_cache = !fills.empty() && prepare_host_cache(pil, g, fills);
++        const bool swapped = g.ram.n > 0;
++        if (swapped && !fills.empty()) {
++            swap_fills(g, pil, backend);
++            for (const ggml_tensor * t : g.ref) {
++                bytes += fills.size()*t->nb[2];
++            }
++        }
++        const bool use_host_cache = !swapped && !fills.empty() && prepare_host_cache(pil, g, fills);
+         const group & gt = host_tier(g);
+-        for (size_t ip = 0; ip < l.experts.size(); ++ip) {
++        for (size_t ip = 0; ip < l.experts.size() && !swapped; ++ip) {
+             const ggml_tensor * w    = l.experts[ip];
+             ggml_tensor       * bank = g.banks[ip];
+             const size_t expert_size = w->nb[2];
+@@ -3355,6 +3562,9 @@ struct llama_moe_cache::impl {
+         }
+         const int32_t id = (int32_t) (it - devices.begin());
+         GGML_ASSERT(devices[id].borrow.ig < 0);
++        if (std::any_of(groups.begin(), groups.end(), [&](const group & g) { return g.id == id && g.ram.n > 0; })) {
++            return; // the large ubatches would overwrite experts that are nowhere else
++        }
+         borrow_create(id, size, plan_only);
+     }
+ 
+@@ -3537,7 +3747,8 @@ struct llama_moe_cache::impl {
+         }
+         warmup_done = true;
+         const char * env_warmup = getenv("LLAMA_MOE_CACHE_WARMUP");
+-        if (env_warmup != nullptr && *env_warmup != '\0' && atoi(env_warmup) == 0) {
++        const bool any_ram = std::any_of(groups.begin(), groups.end(), [](const group & g) { return g.ram.n > 0; }); // must be filled
++        if (env_warmup != nullptr && *env_warmup != '\0' && atoi(env_warmup) == 0 && !any_ram) {
+             LLAMA_LOG_INFO("%s: disabled by LLAMA_MOE_CACHE_WARMUP=0\n", __func__);
+             return;
+         }
+@@ -3564,6 +3775,7 @@ struct llama_moe_cache::impl {
+                 continue;
+             }
+             total_bytes += warmup_group((int32_t) ig);
++            fill_ram(g);
+             n_slots_populated += g.lru.n_filled;
+         }
+         if (n_slots_total > 0) {
+@@ -3682,6 +3894,9 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+         cpu_part = cpu_part && !(w != nullptr && g.hdmd != nullptr && g.hdmd->rot.count(w) > 0);
+     }
+ 
++    // the graph of a lookup on the host reads the experts of the CPU at their place in the model
++    cpu_part = cpu_part && (in_graph || ig < 0 || pimpl->groups[ig].ram.n == 0);
++
+     ggml_tensor * cpu_map  = cpu_part ? pimpl->get_cpu_map(il, selected_experts->ne[1]) : nullptr;
+     ggml_tensor * slot_map = pimpl->get_slot_map(il, selected_experts->ne[1], selected_experts->ne[0], cpu_map != nullptr);
+     if (slot_map == nullptr) {
+@@ -3736,7 +3951,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+             if (w == nullptr) {
+                 continue;
+             }
+-            filled = pimpl->build_fill(ctx0, w, pimpl->get_experts(w, il), filled, times ? times[2*key_il].t[n_fill++] : nullptr);
++            filled = pimpl->build_fill(ctx0, pimpl->fill_source(w, il), pimpl->get_experts(w, il), filled, times ? times[2*key_il].t[n_fill++] : nullptr);
+             ggml_backend_sched_set_tensor_backend(g.sched, filled, pimpl->backend(il));
+         }
+ 
+@@ -3744,6 +3959,8 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+         ggml_build_forward_expand(g.gf, filled);
+ 
+         // a copy in the background for the next tokens, nothing in this layer waits for it
++        // if it swaps, the CPU must have read the expert before: it comes after the call (see build_experts)
++        ggml_tensor * swap_fill = nullptr;
+         if (ggml_tensor * bg = share ? pimpl->groups[ig].dev.bg : nullptr; bg != nullptr) {
+             const int32_t pos  = impl::position(pimpl->groups[ig], key_il);
+             const int     n_bg = (int) pimpl->layers[key_il].experts.size();
+@@ -3753,11 +3970,16 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+                 if (w == nullptr) {
+                     continue;
+                 }
+-                fill = pimpl->build_fill(ctx0, w, pimpl->get_experts(w, il), fill, times ? times[2*key_il + 1].t[i] : nullptr, 1 + pos, i == n_bg - 1);
++                fill = pimpl->build_fill(ctx0, pimpl->fill_source(w, il), pimpl->get_experts(w, il), fill, times ? times[2*key_il + 1].t[i] : nullptr, 1 + pos, i == n_bg - 1);
+                 ggml_backend_sched_set_tensor_backend(g.sched, fill, pimpl->backend(il));
++                fill->op_params[GGML_INTERNAL_OP_PARAMS + 7] = pimpl->groups[ig].ram.n > 0;
+                 i++;
+             }
+-            ggml_build_forward_expand(g.gf, fill);
++            if (pimpl->groups[ig].ram.n > 0) {
++                swap_fill = fill;
++            } else {
++                ggml_build_forward_expand(g.gf, fill);
++            }
+         }
+ 
+         ggml_tensor * book = pimpl->build_book(ctx0, pimpl->groups[ig], key_il, assign);
+@@ -3775,6 +3997,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+ 
+         llama_moe_cache_lookup res;
+         res.il    = il;
++        res.swap_fill = swap_fill;
+         res.slots = two_pass ? plane(assign, 2) : plane(filled, 0);
+         if (two_pass) {
+             res.slots_miss = plane(filled, 3);
+@@ -3841,6 +4064,11 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
+             ggml_backend_sched_set_tensor_backend(g.sched, ticket, pimpl->backend(lookup.il));
+             g.cb(ticket, "ffn_moe_host_call", lookup.il);
+             ggml_build_forward_expand(g.gf, ticket);
++        } else if (pimpl->groups[pimpl->layers[lookup.il].ig].ram.n > 0) {
++            GGML_ABORT("layer %d: the CPU cannot compute swapped experts", lookup.il);
++        }
++        if (lookup.swap_fill != nullptr) {
++            ggml_build_forward_expand(g.gf, lookup.swap_fill);
+         }
+     }
+ 
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index ad2ac38db..f6b1711c0 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -35,6 +35,9 @@ struct llama_moe_cache_lookup {
+     // [n_expert_used, n_tokens] misses of a lookup within the graph that the cache computes from the host experts while the graph runs,
+     // -1 for the other experts, or nullptr
+     ggml_tensor * host_ids = nullptr;
++
++    // a copy in the background that writes to the RAM, it comes after the call of the host, nullptr if none
++    ggml_tensor * swap_fill = nullptr;
+ };
+ 
+ // builds the experts selected by mm_ids up to the down projection, from the MoE cache if cached: [n_embd, n_expert_used, n_tokens]
+diff --git a/vendor/jukebox/include/jukebox/cache.cuh b/vendor/jukebox/include/jukebox/cache.cuh
+index f86649d55..190b9cf3a 100644
+--- a/vendor/jukebox/include/jukebox/cache.cuh
++++ b/vendor/jukebox/include/jukebox/cache.cuh
+@@ -15,9 +15,18 @@ namespace jukebox {
+ constexpr int lanes      = 32; // threads of a warp
+ constexpr int ring_size  = 4;  // background copies that may be under way
+ constexpr int max_tokens = 8;  // of an assign() that leaves misses to the CPU
++constexpr int swap_depth = 8;  // experts without a copy in RAM that a list passes over in search of one with a copy
++constexpr int swap_shift = 2;  // one without a copy counts 2^swap_shift times as much, because it must be written back
++
++// Swapping: with State::place, RAM has rows for a part of the experts only, each expert is in a slot, in a row, or in both. A miss is always in
++// a row. If the expert that leaves its slot has no row, the two change places, else the new one keeps its row and there is nothing to write.
++// This bit in a source row says that the bytes of the slot go to the row
++constexpr int32_t exchange = 1 << 30;
+ 
+ struct State {
+     int32_t     * map;      // [n_expert, n_layer] slot of each expert, -1 if not cached. Not used by book()
++    int32_t     * place;    // [n_expert, n_layer] row of each expert in RAM, -1 if none. NULL if expert e is always in row e of its layer
++    int           last;     // with places: a background copy of this layer has ended before the layers after this one start
+     int32_t     * key_of;   // [n_slots] layer*n_expert + expert, -1 if empty
+     int32_t     * prev;     // [n_slots] the lists, by last use
+     int32_t     * next;     // [n_slots]
+@@ -41,10 +50,10 @@ struct State {
+ // what assign() decides, [n_ids] each, in the order of the ids
+ struct Decision {
+     int32_t * slot;        // of each selected expert, n_slots + z for one that the CPU computes
+-    int32_t * copy_expert; // the expert to copy into that slot, once per expert, else -1
++    int32_t * copy_expert; // the row to copy into that slot (the expert, or its place, maybe with the exchange bit), once per expert, else -1
+     int32_t * hit_slot;    // the slot if the expert was cached, else -1
+     int32_t * copy_slot;   // the slot if the expert is copied, else -1
+-    int32_t * host_expert; // the expert if the CPU computes it, else -1. Only with a carry
++    int32_t * host_expert; // the expert, or its place, if the CPU computes it, else -1. Only with a carry
+ };
+ 
+ // the globaltimer of the GPU. Those of two GPUs differ
+@@ -109,17 +118,46 @@ static __device__ __forceinline__ bool in_flight(const int32_t * bg, const int32
+     return res;
+ }
+ 
++// the source row of expert key that gets slot s, before s is given away
++static __device__ __forceinline__ int32_t take_row(const State & st, const int32_t key, const int32_t s) {
++    if (st.place == nullptr) {
++        return key % st.n_expert;
++    }
++    const int32_t row = st.place[key];
++    const int32_t old = st.key_of[s];
++    if (old < 0 || st.place[old] >= 0) {
++        return row;
++    }
++    st.place[old] = row;
++    st.place[key] = -1;
++    return row | exchange;
++}
++
+ // an empty slot, else the least recently used slot of each list that this layer does not select, with the max age/2^class
+ // called by a warp, lane c searches list c
+-static __device__ __forceinline__ int32_t victim(const State & st, const int il, const int32_t * s_slot, const int lane, const int32_t * bg) {
++// later: for a copy in the background. The CPU may read the row of an expert of the next layers before the copy has ended, so none of these
++//        experts may be written back
++static __device__ __forceinline__ int32_t victim(const State & st, const int il, const int32_t * s_slot, const int lane, const int32_t * bg, const bool later = false) {
+     int32_t s     = -1;
+     int64_t score = -1; // no candidate
+     bool    empty = false;
+     if (lane < st.n_class) {
++        int32_t s_only = -1; // the first one without a row
++        int     n_only = 0;
+         for (s = st.head[lane]; s >= 0; s = st.next[s]) {
+             const int32_t key = st.key_of[s];
+             if (key < 0 || ((key / st.n_expert != il || s_slot[key % st.n_expert] == -2) && !in_flight(bg, s))) {
+-                break;
++                if (key < 0 || st.place == nullptr || st.place[key] >= 0) {
++                    break;
++                }
++                const int l = key / st.n_expert;
++                if (s_only < 0 && !(later && l > il && l <= st.last)) {
++                    s_only = s;
++                }
++                if (++n_only >= swap_depth && s_only >= 0) {
++                    s = -1;
++                    break;
++                }
+             }
+         }
+         if (s >= 0) {
+@@ -130,6 +168,18 @@ static __device__ __forceinline__ int32_t victim(const State & st, const int il,
+                 score = victim_score(st.clock[key / st.n_expert] - st.last_use[key], lane, st.n_class);
+             }
+         }
++        if (s_only >= 0 && !empty) {
++            const int32_t key     = st.key_of[s_only];
++            const int64_t score_o = victim_score(st.clock[key / st.n_expert] - st.last_use[key], lane, st.n_class);
++            if (s < 0 || score_o > score << swap_shift) {
++                s     = s_only;
++                score = score_o;
++            } else {
++                score <<= swap_shift;
++            }
++        } else if (st.place != nullptr && score >= 0) {
++            score <<= swap_shift;
++        }
+     }
+     const unsigned int m = __ballot_sync(0xffffffff, empty);
+     if (m != 0) {
+@@ -174,6 +224,7 @@ static __device__ __forceinline__ void assign(
+     __shared__ int n_uniq;
+     __shared__ int n_miss;
+     __shared__ int s_bg;   // the miss left to the host that is copied in the background, as index in s_uniq, -1 if none
++    __shared__ int32_t s_bg_row; // its row in RAM before the copy
+     __shared__ int n_host; // the misses left to the host are the first ones of s_miss
+ 
+     int32_t * map = st.map + (int64_t) il*st.n_expert;
+@@ -341,6 +392,7 @@ static __device__ __forceinline__ void assign(
+             const int32_t e = s_uniq[k];
+             const int32_t v = victim(st, il, s_slot, lane, bg);
+             if (lane == 0 && v >= 0) {
++                const int32_t row = take_row(st, il*st.n_expert + e, v);
+                 if (st.key_of[v] >= 0) {
+                     st.map[st.key_of[v]] = -1;
+                 } else {
+@@ -350,7 +402,7 @@ static __device__ __forceinline__ void assign(
+                 map[e]       = v;
+                 s_slot[e]    = v;
+                 move(st, v, class_of(st, il*st.n_expert + e));
+-                out.copy_expert[s_pos[k]] = e;
++                out.copy_expert[s_pos[k]] = row;
+                 st.log[3 + 2*(n_uniq - n_miss + i - n_host) + 0] = e;
+                 st.log[3 + 2*(n_uniq - n_miss + i - n_host) + 1] = v;
+             }
+@@ -359,20 +411,23 @@ static __device__ __forceinline__ void assign(
+ 
+         // the host computes this expert now, the next tokens find it in the cache
+         if (bg != nullptr && s_bg >= 0) {
+-            const int32_t v = victim(st, il, s_slot, lane, bg);
++            const int32_t v = victim(st, il, s_slot, lane, bg, true);
+             if (lane == 0) {
+                 const int32_t key   = il*st.n_expert + s_uniq[s_bg];
+                 const int32_t key_v = v >= 0 ? st.key_of[v] : -1;
+                 const int64_t d     = key_v >= 0 ? st.clock[key_v / st.n_expert] - st.last_use[key_v] : 0;
+                 const float   crf_v = key_v >= 0 && d < st.n_decay ? st.crf[key_v]*st.decay[d] : 0.0f;
+                 if (key_v >= 0 && st.crf[key] >= costs_ptr->gain*crf_v) {
++                    const int32_t row = take_row(st, key, v);
++                    s_bg_row      = row & ~exchange;
+                     st.map[key_v] = -1;
+                     st.key_of[v]  = key;
+                     st.map[key]   = v;
+                     move(st, v, class_of(st, key));
+                     bg[2*ring + 0] = v;
+-                    bg[2*ring + 1] = s_uniq[s_bg];
++                    bg[2*ring + 1] = row;
+                 } else {
++                    s_bg = -1;
+                     *(int64_t *) (bg + 2*ring_size) = 0;
+                 }
+             }
+@@ -390,7 +445,8 @@ static __device__ __forceinline__ void assign(
+         out.hit_slot[i]    = copied || host ? -1 : s;
+         out.copy_slot[i]   = copied ? s : -1;
+         if (carry != nullptr) {
+-            out.host_expert[i] = host ? e : -1;
++            const bool in_bg = s_bg >= 0 && s_uniq[s_bg] == e;
++            out.host_expert[i] = !host ? -1 : st.place == nullptr ? e : in_bg ? s_bg_row : st.place[il*st.n_expert + e];
+         }
+     }
+ 
+diff --git a/vendor/jukebox/include/jukebox/copy.cuh b/vendor/jukebox/include/jukebox/copy.cuh
+index aab5c1225..406c79bbe 100644
+--- a/vendor/jukebox/include/jukebox/copy.cuh
++++ b/vendor/jukebox/include/jukebox/copy.cuh
+@@ -38,7 +38,65 @@ static __device__ __forceinline__ void copy_bytes(char * d, const char * s, cons
+     }
+ }
+ 
++// the bytes of both sides change places
++static __device__ __forceinline__ void swap_bytes(char * d, char * s, const int64_t size, const int i_part, const int n_part) {
++    const int64_t i0 = (int64_t) i_part*blockDim.x + threadIdx.x;
++    const int64_t di = (int64_t) n_part*blockDim.x;
++
++    int64_t n_vec = 0;
++    if ((((uintptr_t) s | (uintptr_t) d) & 15) == 0) {
++        int4 * s4 = (int4 *) s;
++        int4 * d4 = (int4 *) d;
++        n_vec = size/16;
++        int64_t i = i0;
++        for (; i + 3*di < n_vec; i += 4*di) {
++            const int4 a0 = s4[i + 0*di];
++            const int4 a1 = s4[i + 1*di];
++            const int4 a2 = s4[i + 2*di];
++            const int4 a3 = s4[i + 3*di];
++            const int4 b0 = d4[i + 0*di];
++            const int4 b1 = d4[i + 1*di];
++            const int4 b2 = d4[i + 2*di];
++            const int4 b3 = d4[i + 3*di];
++            d4[i + 0*di] = a0;
++            d4[i + 1*di] = a1;
++            d4[i + 2*di] = a2;
++            d4[i + 3*di] = a3;
++            s4[i + 0*di] = b0;
++            s4[i + 1*di] = b1;
++            s4[i + 2*di] = b2;
++            s4[i + 3*di] = b3;
++        }
++        for (; i < n_vec; i += di) {
++            const int4 a = s4[i];
++            const int4 b = d4[i];
++            d4[i] = a;
++            s4[i] = b;
++        }
++    }
++    for (int64_t i = 16*n_vec + i0; i < size; i += di) {
++        const char a = s[i];
++        const char b = d[i];
++        d[i] = a;
++        s[i] = b;
++    }
++}
++
++// row: the source row, maybe with the exchange bit. offs, size: the part of the row
++static __device__ __forceinline__ void move_bytes(
++        char * dst, const char * src, const int32_t to, const int32_t row, const int64_t stride, const int64_t offs, const int64_t size,
++        const int i_part, const int n_part) {
++    char       * d = dst + to*stride + offs;
++    const char * s = src + (row & ~exchange)*stride + offs;
++    if (row & exchange) {
++        swap_bytes(d, const_cast<char *>(s), size, i_part, n_part);
++    } else {
++        copy_bytes(d, s, size, i_part, n_part);
++    }
++}
++
+ // fills: [2*n] destination row of each copy, then its source row, -1 for no copy
++// a source row with the exchange bit gets the bytes of the destination, so that memory must be writable
+ // size bytes of each row, rows are stride bytes apart on both sides
+ // job:   NULL for no help. In memory of this GPU, zero at first, for one kernel at a time
+ // leave: the last chunks that a helper at work gets
+@@ -61,7 +119,7 @@ static __device__ __forceinline__ void copy_rows(
+     if (job == nullptr || n_rows > max_rows) {
+         for (int k = 0; k < n; ++k) {
+             if (fills[n + k] >= 0) {
+-                copy_bytes(dst + fills[k]*stride, src + fills[n + k]*stride, size, blockIdx.x, gridDim.x);
++                move_bytes(dst, src, fills[k], fills[n + k], stride, 0, size, blockIdx.x, gridDim.x);
+             }
+         }
+     } else {
+@@ -106,7 +164,7 @@ static __device__ __forceinline__ void copy_rows(
+             }
+             const volatile int32_t * row = job->rows + 2*(c/per_row);
+             const int64_t offs = (c%per_row)*chunk;
+-            copy_bytes(dst + row[1]*stride + offs, src + row[0]*stride + offs, min(chunk, size - offs), 0, 1);
++            move_bytes(dst, src, row[1], row[0], stride, offs, min(chunk, size - offs), 0, 1);
+             __threadfence();
+             __syncthreads();
+             if (threadIdx.x == 0) {
+@@ -191,10 +249,10 @@ static __device__ __forceinline__ void help(Job * jobs, const int n_jobs, const
+         const int64_t chunk   = j->chunk;
+         const char *  src     = j->src;
+         char *        dst     = j->dst;
+-        const int64_t row_src = j->rows[2*(c/per_row) + 0];
+-        const int64_t row_dst = j->rows[2*(c/per_row) + 1];
++        const int32_t row_src = j->rows[2*(c/per_row) + 0];
++        const int32_t row_dst = j->rows[2*(c/per_row) + 1];
+         const int64_t offs    = (c%per_row)*chunk;
+-        copy_bytes(dst + row_dst*stride + offs, src + row_src*stride + offs, min(chunk, size - offs), 0, 1);
++        move_bytes(dst, src, row_dst, row_src, stride, offs, min(chunk, size - offs), 0, 1);
+         __threadfence_system(); // each thread: its bytes are in the memory of the other GPU before the count
+         __syncthreads();
+         if (threadIdx.x == 0) {
