@@ -26,7 +26,7 @@ In further runs with bunsui (900 MiB on each GPU alone, 1800 MiB on both), all c
 
 ### A model of 95B
 
-Mistral 5 Nano 95B-A7B (MXFP4, 40 layers), 46.5 GB of experts, on the same machine with 64 GB of RAM and 8 threads. A prompt of 1227 tokens, 256 generated tokens, tokens/s. The split was always on.
+Mistral 5 Nano 95B-A7B (MXFP4, 28 of its 40 layers have experts), 44.6 GiB of experts, on the same machine with 64 GB of RAM and 8 threads. A prompt of 1227 tokens, 256 generated tokens, tokens/s. The split was always on.
 
 | One GPU (x16), VRAM for the experts | expert cache of llama.cpp | MoE Jukebox | |
 |---|---|---|---|
@@ -34,11 +34,11 @@ Mistral 5 Nano 95B-A7B (MXFP4, 40 layers), 46.5 GB of experts, on the same machi
 | 8 GB | 45.1 | **60.8** | +35% |
 | 14 GB | 61.5 | **69.0** | +12% |
 
-For comparison, on the same GPU: 17.3 with all experts on the CPU, and 29.6 with whole layers in VRAM (14 layers, 16 GB) and the others on the CPU.
+For comparison, on the same GPU: 17.3 with all experts on the CPU, and 29.6 with the experts of 9 whole layers in VRAM (14.3 GiB) and the others on the CPU.
 
 | Two GPUs, 32 GB of VRAM for the experts | prompt | generation |
 |---|---|---|
-| whole layers in VRAM, the others on the CPU | **426** | 53.1 |
+| 21 whole layers in VRAM (33.5 GiB), the others on the CPU | **426** | 53.1 |
 | expert cache of llama.cpp | 266 | 65.8 |
 | MoE Jukebox | 291 | **74.8** |
 | MoE Jukebox with the experimental swap, 24 GB of RAM for the experts | 97 | 71.7 |
