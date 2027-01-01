@@ -24,9 +24,33 @@ An empty cell was not measured. Without the split, every miss is copied, and bun
 
 In further runs with bunsui (900 MiB on each GPU alone, 1800 MiB on both), all cached experts were compared with those in RAM at the end: no wrong byte. The perplexity is 3.624 if all misses are copied, and 3.62 to 3.64 with the split, because the CPU and the GPU round differently.
 
+### A model of 95B
+
+Mistral 5 Nano 95B-A7B (MXFP4, 40 layers), 46.5 GB of experts, on the same machine with 64 GB of RAM and 8 threads. A prompt of 1227 tokens, 256 generated tokens, tokens/s. The split was always on.
+
+| One GPU (x16), VRAM for the experts | expert cache of llama.cpp | MoE Jukebox | |
+|---|---|---|---|
+| 4 GB | 29.6 | **49.0** | +65% |
+| 8 GB | 45.1 | **60.8** | +35% |
+| 14 GB | 61.5 | **69.0** | +12% |
+
+For comparison, on the same GPU: 17.3 with all experts on the CPU, and 29.6 with whole layers in VRAM (14 layers, 16 GB) and the others on the CPU.
+
+| Two GPUs, 32 GB of VRAM for the experts | prompt | generation |
+|---|---|---|
+| whole layers in VRAM, the others on the CPU | **426** | 53.1 |
+| expert cache of llama.cpp | 266 | 65.8 |
+| MoE Jukebox | 291 | **74.8** |
+| MoE Jukebox with the experimental swap, 24 GB of RAM for the experts | 97 | 71.7 |
+
+- **Prompts are the weak side.** On two GPUs, whole layers read them faster, and with the swap they are three times as slow as without.
+- bunsui gives 2 to 3% here (66.7 to 69.0 on one GPU with 14 GB, 73.4 to 74.8 on two).
+- With 14 GB and 1200 generated tokens, the choice described below took plain copies: 13.3 ms per token against 15.2 with the split.
+- The greedy texts differ a little between the ways. The quality was measured on OLMoE only, not on this model.
+
 ### Split or plain copies
 
-The table above is with the split all the time (now `LLAMA_MOE_CACHE_BALANCE=2`). With `=1` the engine chooses. OLMoE again, but 1600 generated tokens including the trials, ms per token, two runs each:
+The tables above are with the split all the time (now `LLAMA_MOE_CACHE_BALANCE=2`). With `=1` the engine chooses. OLMoE again, but 1600 generated tokens including the trials, ms per token, two runs each:
 
 | | VRAM | always split | plain copies | chosen by itself |
 |---|---|---|---|---|
@@ -94,7 +118,7 @@ build/bin/llama-server -m model.gguf -ngl 99 -cmoe -lm mmap --no-warmup \
 
 OLMoE as above, 3720 MiB of experts with 1800 MiB of VRAM and 2000 MiB of RAM: 4.6 ms per token on GPU0 and 4.8 ms on GPU1, against 4.0 and 4.4 ms with all experts in RAM. No expert was lost or damaged, and a greedy text of 48 tokens was the same as without swapping.
 
-Not tried yet: a model that is really larger than the RAM. Known weakness: prompts, or ends of prompts, of 9 to 31 tokens are slow (16 ms per token).
+Not tried yet: a model that is really larger than the RAM. Known weakness: prompts, or ends of prompts, of 9 to 31 tokens are slow (16 ms per token), and long ones were three times as slow with the 95B model.
 
 ## Limits
 
