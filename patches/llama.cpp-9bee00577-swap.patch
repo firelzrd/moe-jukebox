@@ -115,7 +115,7 @@ index bc7e80bff..bdd2a7b74 100644
          if (dst->op_params[GGML_INTERNAL_OP_PARAMS + 6]) {
              const int ring = (pos - 1) % CUDA_CACHE_RING;
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index 96fe74285..f429253b7 100644
+index ec0a53bcc..8a8cfa52e 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
 @@ -264,6 +264,7 @@ struct moe_cache_lru {
@@ -521,7 +521,7 @@ index 96fe74285..f429253b7 100644
              n_slots_populated += g.lru.n_filled;
          }
          if (n_slots_total > 0) {
-@@ -3713,6 +3925,9 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+@@ -3724,6 +3936,9 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
          cpu_part = cpu_part && !(w != nullptr && g.hdmd != nullptr && g.hdmd->rot.count(w) > 0);
      }
  
@@ -531,7 +531,7 @@ index 96fe74285..f429253b7 100644
      ggml_tensor * cpu_map  = cpu_part ? pimpl->get_cpu_map(il, selected_experts->ne[1]) : nullptr;
      ggml_tensor * slot_map = pimpl->get_slot_map(il, selected_experts->ne[1], selected_experts->ne[0], cpu_map != nullptr);
      if (slot_map == nullptr) {
-@@ -3767,7 +3982,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+@@ -3778,7 +3993,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
              if (w == nullptr) {
                  continue;
              }
@@ -540,7 +540,7 @@ index 96fe74285..f429253b7 100644
              ggml_backend_sched_set_tensor_backend(g.sched, filled, pimpl->backend(il));
          }
  
-@@ -3775,6 +3990,8 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+@@ -3786,6 +4001,8 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
          ggml_build_forward_expand(g.gf, filled);
  
          // a copy in the background for the next tokens, nothing in this layer waits for it
@@ -549,7 +549,7 @@ index 96fe74285..f429253b7 100644
          if (ggml_tensor * bg = share ? pimpl->groups[ig].dev.bg : nullptr; bg != nullptr) {
              const int32_t pos  = impl::position(pimpl->groups[ig], key_il);
              const int     n_bg = (int) pimpl->layers[key_il].experts.size();
-@@ -3784,11 +4001,16 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+@@ -3795,11 +4012,16 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
                  if (w == nullptr) {
                      continue;
                  }
@@ -568,7 +568,7 @@ index 96fe74285..f429253b7 100644
          }
  
          ggml_tensor * book = pimpl->build_book(ctx0, pimpl->groups[ig], key_il, assign);
-@@ -3806,6 +4028,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+@@ -3817,6 +4039,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
  
          llama_moe_cache_lookup res;
          res.il    = il;
@@ -576,7 +576,7 @@ index 96fe74285..f429253b7 100644
          res.slots = two_pass ? plane(assign, 2) : plane(filled, 0);
          if (two_pass) {
              res.slots_miss = plane(filled, 3);
-@@ -3872,6 +4095,11 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
+@@ -3883,6 +4106,11 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
              ggml_backend_sched_set_tensor_backend(g.sched, ticket, pimpl->backend(lookup.il));
              g.cb(ticket, "ffn_moe_host_call", lookup.il);
              ggml_build_forward_expand(g.gf, ticket);
@@ -589,7 +589,7 @@ index 96fe74285..f429253b7 100644
      }
  
 diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
-index ad2ac38db..f6b1711c0 100644
+index 60aa33fe8..1ad052cca 100644
 --- a/src/llama-moe-cache.h
 +++ b/src/llama-moe-cache.h
 @@ -35,6 +35,9 @@ struct llama_moe_cache_lookup {

@@ -38,13 +38,13 @@ For comparison, on the same GPU: 17.3 with all experts on the CPU, and 29.6 with
 
 | Two GPUs, 32 GB of VRAM for the experts | prompt | generation |
 |---|---|---|
-| 21 whole layers in VRAM (33.5 GiB), the others on the CPU | **426** | 53.1 |
+| 21 whole layers in VRAM (33.5 GiB), the others on the CPU | 426 | 53.1 |
 | expert cache of llama.cpp | 266 | 65.8 |
-| MoE Jukebox | 291 | **74.8** |
-| MoE Jukebox with the experimental swap, 24 GB of RAM for the experts | 97 | 71.7 |
+| MoE Jukebox | **449** | **75.5** |
+| MoE Jukebox with the experimental swap, 24 GB of RAM for the experts | 406 | 71.8 |
 
-- **Prompts are the weak side.** On two GPUs, whole layers read them faster, and with the swap they are three times as slow as without.
-- bunsui gives 2 to 3% here (66.7 to 69.0 on one GPU with 14 GB, 73.4 to 74.8 on two).
+- **Prompts on two GPUs:** llama.cpp computes the experts of large batches on the first GPU only, which cannot use the cache of the second one. Here each layer runs on the GPU that caches it. Without this, the prompt was read at 291 tokens/s, and with the swap at 97.
+- bunsui gives 2 to 3% here (66.7 to 69.0 on one GPU with 14 GB, 73.4 to 74.8 on two, measured before the change for prompts).
 - With 14 GB and 1200 generated tokens, the choice described below took plain copies: 13.3 ms per token against 15.2 with the split.
 - The greedy texts differ a little between the ways. The quality was measured on OLMoE only, not on this model.
 
@@ -118,7 +118,7 @@ build/bin/llama-server -m model.gguf -ngl 99 -cmoe -lm mmap --no-warmup \
 
 OLMoE as above, 3720 MiB of experts with 1800 MiB of VRAM and 2000 MiB of RAM: 4.6 ms per token on GPU0 and 4.8 ms on GPU1, against 4.0 and 4.4 ms with all experts in RAM. No expert was lost or damaged, and a greedy text of 48 tokens was the same as without swapping.
 
-Not tried yet: a model that is really larger than the RAM. Known weakness: prompts, or ends of prompts, of 9 to 31 tokens are slow (16 ms per token), and long ones were three times as slow with the 95B model.
+Not tried yet: a model that is really larger than the RAM. Known weakness: prompts, or ends of prompts, of 9 to 31 tokens are slow (16 ms per token).
 
 ## Limits
 
@@ -127,7 +127,7 @@ Not tried yet: a model that is really larger than the RAM. Known weakness: promp
 - Leave two CPU threads free (`-t`), else the CPU does not take part.
 - The split depends on measured times, and the CPU and the GPU round differently. So the output is not the same bit by bit from run to run.
 - The choice between split and plain copies uses the tokens that are generated one at a time. With speculative decoding it does not change.
-- Long prompts in large batches use nearly all experts and do not go through the cache.
+- Long prompts in large batches use nearly all experts. They read the cached ones from VRAM, but do not change the cache.
 
 ## Tests
 

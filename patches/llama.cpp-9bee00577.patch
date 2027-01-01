@@ -1023,8 +1023,21 @@ index 1638cd8db..7e818bf74 100644
  target_include_directories(llama PUBLIC ../include)
  target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
  
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 709bdd7f8..f3e2f4b5f 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2093,6 +2093,8 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
+ 
+     if (slots != nullptr && cached) {
+         moe_cache->set_matmul_backend(*this, res, w, il);
++    } else if (slots == nullptr && moe_cache != nullptr) {
++        moe_cache->set_offload_backend(*this, res, w, il);
+     }
+ 
+     for (const auto & lora : *loras) {
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index 70dc34981..96fe74285 100644
+index 70dc34981..ec0a53bcc 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
 @@ -11,10 +11,13 @@
@@ -1632,7 +1645,25 @@ index 70dc34981..96fe74285 100644
      };
  
      // true if the graph g looks up the experts of the layers of group ig within the graph
-@@ -3447,6 +3702,8 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+@@ -3425,6 +3680,17 @@ void llama_moe_cache::set_matmul_backend(const llm_graph_context & g, ggml_tenso
+     ggml_backend_sched_set_tensor_backend(g.sched, mm, backend);
+ }
+ 
++void llama_moe_cache::set_offload_backend(const llm_graph_context & g, ggml_tensor * mm, const ggml_tensor * w, int32_t il) const {
++    const auto * b = pimpl->find_binding(w, il);
++    if (b == nullptr || !g.cparams.op_offload) {
++        return;
++    }
++    ggml_backend_t backend = pimpl->backend(b->il);
++    if (ggml_backend_supports_op(backend, mm) && ggml_backend_offload_op(backend, mm)) {
++        ggml_backend_sched_set_tensor_backend(g.sched, mm, backend);
++    }
++}
++
+ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g, const llama_moe_cache_layer & layer, ggml_tensor * selected_experts) const {
+     const int32_t il = layer.il;
+     ggml_context * ctx0 = g.ctx0;
+@@ -3447,6 +3713,8 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
      if (ig >= 0 && pimpl->groups[ig].dev.ok) {
          auto input = std::make_unique<impl::input>(pimpl.get(), ig, in_graph);
          input->spare = impl::host_threads_spare(g.cparams, g.ubatch.n_tokens);
@@ -1641,7 +1672,7 @@ index 70dc34981..96fe74285 100644
          g.res->add_input(std::move(input));
      }
  
-@@ -3487,7 +3744,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+@@ -3487,7 +3755,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
  
      if (in_graph) {
          // the layers that can have a CPU part leave the CPU share of their misses to the host, as with a slot map
@@ -1650,7 +1681,7 @@ index 70dc34981..96fe74285 100644
          if (share) {
              pimpl->hp.n_threads_next.store(impl::host_threads(g.cparams, g.ubatch.n_tokens));
          }
-@@ -3504,17 +3761,36 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+@@ -3504,17 +3772,36 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
  
          // the copies, each passes the lookup on: a matmul that takes its slots from the last one follows them all
          ggml_tensor * filled = assign;
@@ -1688,7 +1719,7 @@ index 70dc34981..96fe74285 100644
          ggml_tensor * book = pimpl->build_book(ctx0, pimpl->groups[ig], key_il, assign);
          ggml_backend_sched_set_tensor_backend(g.sched, book, pimpl->backend(il));
          ggml_build_forward_expand(g.gf, book);
-@@ -3582,14 +3858,17 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
+@@ -3582,14 +3869,17 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
      ggml_tensor * ticket = nullptr;
      ggml_tensor * input  = nullptr;
      ggml_tensor * sel    = nullptr;
@@ -1709,7 +1740,7 @@ index 70dc34981..96fe74285 100644
              ggml_backend_sched_set_tensor_backend(g.sched, ticket, pimpl->backend(lookup.il));
              g.cb(ticket, "ffn_moe_host_call", lookup.il);
              ggml_build_forward_expand(g.gf, ticket);
-@@ -3604,7 +3883,7 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
+@@ -3604,7 +3894,7 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
          g.cb(experts, "ffn_moe_down_merged", lookup.il);
      }
      if (ticket != nullptr) {
@@ -1718,7 +1749,7 @@ index 70dc34981..96fe74285 100644
          ggml_backend_sched_set_tensor_backend(g.sched, experts, pimpl->backend(lookup.il));
          g.cb(experts, "ffn_moe_down_merged", lookup.il);
      } else if (lookup.host_ids != nullptr) {
-@@ -3774,8 +4053,10 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
+@@ -3774,8 +4064,10 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
      if (pimpl->buf_host) {
          res[ggml_backend_buffer_get_type(pimpl->buf_host.get())] += pimpl->buf_host_size;
      }
@@ -1731,6 +1762,21 @@ index 70dc34981..96fe74285 100644
      }
      if (pimpl->reader) {
          for (const auto & [backend, st] : pimpl->reader->stages) {
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index ad2ac38db..60aa33fe8 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -74,6 +74,10 @@ public:
+     // unlike weights, the banks in a compute buffer do not keep the matmul on their device
+     void set_matmul_backend(const llm_graph_context & g, ggml_tensor * mm, const ggml_tensor * w, int32_t il) const;
+ 
++    // a matmul of a large batch that reads the host experts w on a device runs on the device that caches them, see copy_experts
++    // the scheduler would offload the layers of all devices to the first one, which cannot use the caches of the others
++    void set_offload_backend(const llm_graph_context & g, ggml_tensor * mm, const ggml_tensor * w, int32_t il) const;
++
+     // the graph of a MoE layer, built by llm_graph_context::build_moe_ffn in two steps:
+ 
+     // 1. the lookup of the selected experts in the cache, built after the expert input and before the expert matmuls
 diff --git a/vendor/jukebox/include/jukebox/cache.cuh b/vendor/jukebox/include/jukebox/cache.cuh
 new file mode 100644
 index 000000000..f86649d55
