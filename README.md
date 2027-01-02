@@ -63,13 +63,25 @@ More, with the small OLMoE-1B-7B, the quality and the choice between split and p
 | llama.cpp with HIA | MoE Jukebox together with an attention for long contexts | [`hia-llama-plus`](https://github.com/firelzrd/hiattn/tree/hia-llama-plus) |
 | QEngine with HIA | the CPU computes a part of the missing experts. One GPU, Agnes-3.1-Flash and Qwen4-35B-A3B | [`hia-qengine-plus`](https://github.com/firelzrd/hiattn/tree/hia-qengine-plus) |
 
-QEngine has an expert cache of its own, MoE Jukebox adds the CPU. Agnes-3.1-Flash (KF4) on one RTX 3090 with 8 CPU threads, generated tokens per second over several texts:
+QEngine has an expert cache of its own, MoE Jukebox adds the CPU. Agnes-3.1-Flash ([KF4 weights](https://huggingface.co/firelzrd/Agnes-3.1-Flash-QEngine)) on one RTX 3090, generated tokens per second:
 
-| Free VRAM | QEngine | + MoE Jukebox |
-|---|---|---|
-| 12 GB | 47 to 50 | **77 to 92** |
-| 16 GB | 69 to 80 | **106 to 131** |
-| 24 GB, the whole card | | no change, hardly an expert is missing |
+| Free VRAM | Text | QEngine | + MoE Jukebox |
+|---|---|---|---|
+| 12 GB | Rust code | 79 to 81 | **122 to 123** |
+| 12 GB | JSON | 62 to 84 | **92 to 110** |
+| 12 GB | English prose, three texts | 51 to 70 | **92 to 120** |
+| 16 GB | Rust code | 136 to 138 | **183 to 186** |
+| 16 GB | JSON | 110 to 155 | **151 to 196** |
+| 16 GB | English prose, three texts | 85 to 124 | **120 to 176** |
+
+Every question was asked twice. The second answer is mostly the faster one, because its experts are still in the cache. With all 24 GB of the card free, MoE Jukebox changes nothing: hardly an expert is missing.
+
+<details>
+<summary>Conditions</summary>
+
+`hia-qengine-plus` through its server, one conversation, greedy, no thinking, up to 500 tokens per answer, measured on January 2, 2027. The answers with and without MoE Jukebox differ a little in text and length. PCIe 3.0 x16, 8 CPU threads, `--max-ctx 32768`, drafts of the model's own MTP head. Another process held the rest of the VRAM. Without MoE Jukebox: `FLASH_JUKEBOX=0`.
+
+</details>
 
 MoE Jukebox decides **which** expert is copied, when, and what the CPU does. [bunsui](https://github.com/firelzrd/bunsui) is the library below it that carries the copies over the links of all GPUs at once.
 
