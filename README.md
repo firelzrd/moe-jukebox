@@ -60,8 +60,8 @@ More, with the small OLMoE-1B-7B, the quality and the choice between split and p
 | | | |
 |---|---|---|
 | llama.cpp | all of it, one or more GPUs | the patches in this repository, see below |
-| llama.cpp with HIA | MoE Jukebox together with an attention for long contexts | [`hia-llama-plus`](https://github.com/firelzrd/hiattn/tree/hia-llama-plus) |
-| QEngine with HIA | the CPU computes a part of the missing experts. One GPU, Agnes-3.1-Flash and Qwen4-35B-A3B | [`hia-qengine-plus`](https://github.com/firelzrd/hiattn/tree/hia-qengine-plus) |
+| llama.cpp with HIA | MoE Jukebox together with an attention for long contexts | [EZInfer, `engine/llama.cpp`](https://github.com/firelzrd/EZInfer/tree/engine/llama.cpp) |
+| QEngine with HIA | the CPU computes a part of the missing experts. One GPU, Agnes-3.1-Flash and Qwen4-35B-A3B | [EZInfer, `engine/qengine`](https://github.com/firelzrd/EZInfer/tree/engine/qengine) |
 
 QEngine has an expert cache of its own, MoE Jukebox adds the CPU. Agnes-3.1-Flash ([KF4 weights](https://huggingface.co/firelzrd/Agnes-3.1-Flash-QEngine)) on one RTX 3090, generated tokens per second:
 
@@ -79,7 +79,7 @@ Every question was asked twice. The second answer is mostly the faster one, beca
 <details>
 <summary>Conditions</summary>
 
-`hia-qengine-plus` through its server, one conversation, greedy, no thinking, up to 500 tokens per answer, measured on January 2, 2027. The answers with and without MoE Jukebox differ a little in text and length. PCIe 3.0 x16, 8 CPU threads, `--max-ctx 32768`, drafts of the model's own MTP head. Another process held the rest of the VRAM. Without MoE Jukebox: `FLASH_JUKEBOX=0`.
+`engine/qengine` of EZInfer through its server, one conversation, greedy, no thinking, up to 500 tokens per answer, measured on January 2, 2027. The answers with and without MoE Jukebox differ a little in text and length. PCIe 3.0 x16, 8 CPU threads, `--max-ctx 32768`, drafts of the model's own MTP head. Another process held the rest of the VRAM. Without MoE Jukebox: `FLASH_JUKEBOX=0`.
 
 </details>
 
