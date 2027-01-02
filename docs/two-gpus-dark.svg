@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 218" width="820" height="218" role="img" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Noto Sans,Helvetica,Arial,sans-serif"><title>Mistral 5 Nano 95B on two RTX 3090, tokens per second: 21 whole layers in VRAM: prompt 426, generation 53.1; expert cache of llama.cpp: prompt 266, generation 65.8; MoE Jukebox: prompt 449, generation 75.5</title>
+<text x="20" y="28" fill="#efefef" font-size="17" text-anchor="start" font-weight="600">The same model on two RTX 3090, tokens per second</text>
+<text x="220" y="62" fill="#a3a3a3" font-size="14" text-anchor="start" font-weight="600">Prompt</text>
+<text x="530" y="62" fill="#a3a3a3" font-size="14" text-anchor="start" font-weight="600">Generation</text>
+<text x="208" y="95" fill="#efefef" font-size="14" text-anchor="end" font-weight="400">21 whole layers in VRAM</text>
+<path d="M220 78 h214.218 q4 0 4 4 v16 q0 4 -4 4 h-214.218 z" fill="#6e7681"/>
+<text x="446.218" y="95" fill="#a3a3a3" font-size="13.5" text-anchor="start" font-weight="400">426</text>
+<path d="M530 78 h157.762 q4 0 4 4 v16 q0 4 -4 4 h-157.762 z" fill="#6e7681"/>
+<text x="699.762" y="95" fill="#a3a3a3" font-size="13.5" text-anchor="start" font-weight="400">53.1</text>
+<text x="208" y="135" fill="#efefef" font-size="14" text-anchor="end" font-weight="400">expert cache of llama.cpp</text>
+<path d="M220 118 h132.258 q4 0 4 4 v16 q0 4 -4 4 h-132.258 z" fill="#6e7681"/>
+<text x="364.258" y="135" fill="#a3a3a3" font-size="13.5" text-anchor="start" font-weight="400">266</text>
+<path d="M530 118 h196.45 q4 0 4 4 v16 q0 4 -4 4 h-196.45 z" fill="#6e7681"/>
+<text x="738.45" y="135" fill="#a3a3a3" font-size="13.5" text-anchor="start" font-weight="400">65.8</text>
+<text x="208" y="175" fill="#efefef" font-size="14" text-anchor="end" font-weight="600">MoE Jukebox</text>
+<path d="M220 158 h226 q4 0 4 4 v16 q0 4 -4 4 h-226 z" fill="#00a383"/>
+<text x="458" y="175" fill="#efefef" font-size="13.5" text-anchor="start" font-weight="600">449</text>
+<path d="M530 158 h226 q4 0 4 4 v16 q0 4 -4 4 h-226 z" fill="#00a383"/>
+<text x="768" y="175" fill="#efefef" font-size="13.5" text-anchor="start" font-weight="600">75.5</text>
+<line x1="220" x2="220" y1="72" y2="188" stroke="#333a42"/>
+<line x1="530" x2="530" y1="72" y2="188" stroke="#333a42"/>
+<text x="20" y="208" fill="#a3a3a3" font-size="13" text-anchor="start" font-weight="400">About 32 GB of VRAM for the experts each time.</text>
+</svg>

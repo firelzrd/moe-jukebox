@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 400" width="820" height="400" role="img" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Noto Sans,Helvetica,Arial,sans-serif"><title>Mistral 5 Nano 95B on one RTX 3090, tokens per second: 4 GB of VRAM for the experts: 29.6 with the cache of llama.cpp, 49.0 with MoE Jukebox; 8 GB of VRAM for the experts: 45.1 with the cache of llama.cpp, 60.8 with MoE Jukebox; 14 GB of VRAM for the experts: 61.5 with the cache of llama.cpp, 69.0 with MoE Jukebox; all experts on the CPU 17.3; 9 whole layers in VRAM (14.3 GiB) 29.6</title>
+<text x="20" y="28" fill="#efefef" font-size="17" text-anchor="start" font-weight="600">A 95B model on one RTX 3090, generated tokens per second</text>
+<rect x="20" y="44" width="12" height="12" rx="3" fill="#6e7681"/>
+<text x="38" y="55" fill="#a3a3a3" font-size="13.5" text-anchor="start" font-weight="400">llama.cpp</text>
+<rect x="120" y="44" width="12" height="12" rx="3" fill="#00a383"/>
+<text x="138" y="55" fill="#a3a3a3" font-size="13.5" text-anchor="start" font-weight="400">MoE Jukebox</text>
+<line x1="250" x2="250" y1="76" y2="368" stroke="#333a42"/>
+<text x="250" y="387" fill="#a3a3a3" font-size="12.5" text-anchor="middle" font-weight="400">0</text>
+<line x1="382" x2="382" y1="76" y2="368" stroke="#333a42"/>
+<text x="382" y="387" fill="#a3a3a3" font-size="12.5" text-anchor="middle" font-weight="400">20</text>
+<line x1="514" x2="514" y1="76" y2="368" stroke="#333a42"/>
+<text x="514" y="387" fill="#a3a3a3" font-size="12.5" text-anchor="middle" font-weight="400">40</text>
+<line x1="646" x2="646" y1="76" y2="368" stroke="#333a42"/>
+<text x="646" y="387" fill="#a3a3a3" font-size="12.5" text-anchor="middle" font-weight="400">60</text>
+<text x="238" y="98" fill="#efefef" font-size="14" text-anchor="end" font-weight="400">no expert in VRAM</text>
+<path d="M250 84 h110.18 q4 0 4 4 v10 q0 4 -4 4 h-110.18 z" fill="#6e7681"/>
+<text x="372.18" y="98" fill="#a3a3a3" font-size="13" text-anchor="start" font-weight="400">17.3</text>
+<text x="238" y="130" fill="#efefef" font-size="14" text-anchor="end" font-weight="400">9 whole layers, 14.3 GiB</text>
+<path d="M250 116 h191.36 q4 0 4 4 v10 q0 4 -4 4 h-191.36 z" fill="#6e7681"/>
+<text x="453.36" y="130" fill="#a3a3a3" font-size="13" text-anchor="start" font-weight="400">29.6</text>
+<text x="238" y="166" fill="#a3a3a3" font-size="13" text-anchor="end" font-weight="400">expert cache with</text>
+<text x="238" y="202" fill="#efefef" font-size="14" text-anchor="end" font-weight="400">4 GB of VRAM</text>
+<path d="M250 178 h191.492 q4 0 4 4 v10 q0 4 -4 4 h-191.492 z" fill="#6e7681"/>
+<path d="M250 198 h319.136 q4 0 4 4 v10 q0 4 -4 4 h-319.136 z" fill="#00a383"/>
+<text x="453.492" y="192" fill="#a3a3a3" font-size="13" text-anchor="start" font-weight="400">29.6</text>
+<text x="581.136" y="212" fill="#efefef" font-size="13" text-anchor="start" font-weight="600">49.0</text>
+<text x="805" y="204" fill="#efefef" font-size="18" text-anchor="end" font-weight="600">+65%</text>
+<text x="238" y="262" fill="#efefef" font-size="14" text-anchor="end" font-weight="400">8 GB of VRAM</text>
+<path d="M250 238 h293.462 q4 0 4 4 v10 q0 4 -4 4 h-293.462 z" fill="#6e7681"/>
+<path d="M250 258 h397.016 q4 0 4 4 v10 q0 4 -4 4 h-397.016 z" fill="#00a383"/>
+<text x="555.462" y="252" fill="#a3a3a3" font-size="13" text-anchor="start" font-weight="400">45.1</text>
+<text x="659.016" y="272" fill="#efefef" font-size="13" text-anchor="start" font-weight="600">60.8</text>
+<text x="805" y="264" fill="#efefef" font-size="18" text-anchor="end" font-weight="600">+35%</text>
+<text x="238" y="322" fill="#efefef" font-size="14" text-anchor="end" font-weight="400">14 GB of VRAM</text>
+<path d="M250 298 h401.702 q4 0 4 4 v10 q0 4 -4 4 h-401.702 z" fill="#6e7681"/>
+<path d="M250 318 h451.136 q4 0 4 4 v10 q0 4 -4 4 h-451.136 z" fill="#00a383"/>
+<text x="663.702" y="312" fill="#a3a3a3" font-size="13" text-anchor="start" font-weight="400">61.5</text>
+<text x="713.136" y="332" fill="#efefef" font-size="13" text-anchor="start" font-weight="600">69.0</text>
+<text x="805" y="324" fill="#efefef" font-size="18" text-anchor="end" font-weight="600">+12%</text>
+</svg>
